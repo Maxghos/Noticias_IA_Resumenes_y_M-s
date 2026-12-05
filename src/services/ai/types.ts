@@ -3,6 +3,7 @@ import type {
   BriefingLength,
   ChatTurn,
   ModelOption,
+  NewsSearchMode,
   Topic,
   VerifiedSource,
 } from '../../types/models';
@@ -22,17 +23,26 @@ export class AIError extends Error {
   readonly code: AIErrorCode;
   readonly status?: number;
   readonly recoverableHint?: string;
+  readonly rawDetail?: string;
+  readonly modelId?: string;
 
   constructor(
     code: AIErrorCode,
     message: string,
-    options?: { status?: number; recoverableHint?: string }
+    options?: {
+      status?: number;
+      recoverableHint?: string;
+      rawDetail?: string;
+      modelId?: string;
+    }
   ) {
     super(message);
     this.name = 'AIError';
     this.code = code;
     this.status = options?.status;
     this.recoverableHint = options?.recoverableHint;
+    this.rawDetail = options?.rawDetail;
+    this.modelId = options?.modelId;
   }
 }
 
@@ -43,6 +53,7 @@ export interface GenerateBriefingParams {
   angleId: BriefingAngleId;
   length: BriefingLength;
   useWebSearch: boolean;
+  searchMode?: NewsSearchMode;
   customQuestion?: string;
 }
 
@@ -50,6 +61,10 @@ export interface GenerateBriefingResult {
   headline: string;
   rawText: string;
   groundingMetadata?: GeminiGroundingMetadata;
+  prebuiltSources?: VerifiedSource[];
+  searchQueries?: string[];
+  sourceProvider?: 'gdelt' | 'google_search' | 'none';
+  fallbackNotice?: string;
   inputTokens: number;
   outputTokens: number;
   modelUsed: string;
@@ -87,6 +102,10 @@ export interface NewsAIProvider {
   readonly label: string;
   getPresetModels(): ModelOption[];
   listAvailableModels(apiKey: string): Promise<ModelOption[]>;
+  probeModel(
+    apiKey: string,
+    modelId: string
+  ): Promise<{ ok: boolean; modelId: string; detail: string }>;
   generateBriefing(params: GenerateBriefingParams): Promise<GenerateBriefingResult>;
   askFollowUp(params: FollowUpParams): Promise<FollowUpResult>;
   generateSpeech(

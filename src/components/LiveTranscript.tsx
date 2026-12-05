@@ -44,7 +44,11 @@ export function LiveTranscript({
         ) : briefing.verifiedWithSearch ? (
           <span className="micro-badge is-verified">
             <CheckCircle2 size={12} />
-            <span>Verificado con Google Search</span>
+            <span>
+              {briefing.sourceProvider === 'gdelt'
+                ? 'Verificado vía GDELT (0 tok búsqueda)'
+                : 'Verificado con Google Search'}
+            </span>
           </span>
         ) : (
           <span className="micro-badge is-warn">Sin búsqueda web</span>

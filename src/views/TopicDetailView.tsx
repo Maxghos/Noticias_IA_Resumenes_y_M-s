@@ -33,6 +33,9 @@ interface TopicDetailViewProps {
   isSendingChat: boolean;
   errorMsg: string | null;
   errorHint: string | null;
+  errorRawDetail: string | null;
+  noticeMsg: string | null;
+  activeModelId: string;
   hasApiKey: boolean;
   player: AudioPlayerState;
   defaultSpeechRate: number;
@@ -43,6 +46,8 @@ interface TopicDetailViewProps {
   onChangeLength: (len: BriefingLength) => void;
   onRollRandomQuestion: () => void;
   onRefreshCurrent: () => void;
+  onRetryWithoutSearch: () => void;
+  onOpenSettings: () => void;
   onToggleFavorite: (briefing: Briefing) => void;
   onPlayNative: (briefing: Briefing, startIndex?: number) => void;
   onPlayHd: (briefing: Briefing) => void;
@@ -61,6 +66,9 @@ export function TopicDetailView({
   isSendingChat,
   errorMsg,
   errorHint,
+  errorRawDetail,
+  noticeMsg,
+  activeModelId,
   hasApiKey,
   player,
   defaultSpeechRate,
@@ -71,6 +79,8 @@ export function TopicDetailView({
   onChangeLength,
   onRollRandomQuestion,
   onRefreshCurrent,
+  onRetryWithoutSearch,
+  onOpenSettings,
   onToggleFavorite,
   onPlayNative,
   onPlayHd,
@@ -243,22 +253,69 @@ export function TopicDetailView({
           </div>
         )}
 
+        {/* Notice Banner (Auto-healing / GDELT fallback) */}
+        {noticeMsg && !errorMsg && (
+          <div className="alert-box is-info" role="status">
+            <span style={{ fontSize: '0.82rem' }}>{noticeMsg}</span>
+          </div>
+        )}
+
         {/* Error Box */}
         {errorMsg && (
           <div className="alert-box is-error" role="alert">
             <strong>{errorMsg}</strong>
             {errorHint && <span style={{ fontSize: '0.82rem' }}>{errorHint}</span>}
-            {!hasApiKey && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ minHeight: 38, marginTop: 4, alignSelf: 'flex-start' }}
-                onClick={onOpenApiKeyModal}
-              >
-                <KeyRound size={15} />
-                <span>Conectar API Key gratis</span>
-              </button>
+            {errorRawDetail && (
+              <details style={{ fontSize: '0.76rem', marginTop: 2 }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                  Ver detalle técnico de Google ({activeModelId})
+                </summary>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontFamily: 'var(--font-mono)',
+                    wordBreak: 'break-word',
+                    opacity: 0.9,
+                  }}
+                >
+                  {errorRawDetail}
+                </div>
+              </details>
             )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+              {!hasApiKey ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ minHeight: 38 }}
+                  onClick={onOpenApiKeyModal}
+                >
+                  <KeyRound size={15} />
+                  <span>Conectar API Key gratis</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    id="error-retry-no-search-btn"
+                    type="button"
+                    className="btn btn-soft"
+                    style={{ minHeight: 36, fontSize: '0.8rem' }}
+                    onClick={onRetryWithoutSearch}
+                  >
+                    Reintentar sin búsqueda
+                  </button>
+                  <button
+                    id="error-open-settings-btn"
+                    type="button"
+                    className="btn btn-soft"
+                    style={{ minHeight: 36, fontSize: '0.8rem' }}
+                    onClick={onOpenSettings}
+                  >
+                    Cambiar modelo en Ajustes
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
 

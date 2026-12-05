@@ -286,3 +286,47 @@ export function buildGroundedSegments(
     verifiedWithSearch: sources.length > 0 || searchQueries.length > 0,
   };
 }
+
+export function buildSegmentsWithPrebuiltSources(
+  rawText: string,
+  sources: VerifiedSource[],
+  searchQueries: string[] = []
+): {
+  segments: BriefingSegment[];
+  sources: VerifiedSource[];
+  searchQueries: string[];
+  verifiedWithSearch: boolean;
+} {
+  const cleanText = stripMarkdownPreservingCitations(rawText);
+  const sentences = splitIntoSentences(cleanText);
+
+  const segments: BriefingSegment[] = sentences.map((sentence, idx) => {
+    const citations = new Set<number>();
+    const inlineMatches = sentence.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g);
+    for (const m of inlineMatches) {
+      m[1]
+        .split(',')
+        .map((n) => Number.parseInt(n.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1 && n <= sources.length)
+        .forEach((n) => citations.add(n));
+    }
+
+    const displaySentence = sentence.replace(/\s*\[(\d+(?:\s*,\s*\d+)*)\]/g, '').trim();
+    const spokenText = cleanForSpeech(displaySentence);
+
+    return {
+      id: `seg-${idx}`,
+      text: displaySentence,
+      spokenText,
+      citationIndices: Array.from(citations).sort((a, b) => a - b),
+    };
+  });
+
+  return {
+    segments: segments.filter((s) => s.text.length > 0),
+    sources,
+    searchQueries,
+    verifiedWithSearch: sources.length > 0,
+  };
+}
+

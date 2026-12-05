@@ -13,7 +13,10 @@ import type {
 } from './types/models';
 import { getAngleById } from './data/angles';
 import { rollRandomQuestion } from './data/randomizer';
-import { buildGroundedSegments } from './services/citations';
+import {
+  buildGroundedSegments,
+  buildSegmentsWithPrebuiltSources,
+} from './services/citations';
 import { geminiProvider } from './services/ai/geminiProvider';
 import { AIError } from './services/ai/types';
 import { audioController } from './services/audio/audioController';
@@ -76,6 +79,8 @@ export function App() {
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorHint, setErrorHint] = useState<string | null>(null);
+  const [errorRawDetail, setErrorRawDetail] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
   const [topicModalOpen, setTopicModalOpen] = useState(false);
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null);
@@ -178,16 +183,20 @@ export function App() {
       topic: Topic,
       angleId: BriefingAngleId,
       length: BriefingLength,
-      customQuestion?: string
+      customQuestion?: string,
+      overrideUseWebSearch?: boolean
     ) => {
       setErrorMsg(null);
       setErrorHint(null);
+      setErrorRawDetail(null);
+      setNoticeMsg(null);
 
       if (!settings.apiKey.trim()) {
         setApiKeyModalOpen(true);
         return;
       }
 
+      const useSearch = overrideUseWebSearch ?? settings.useWebSearch;
       setIsGenerating(true);
       try {
         const result = await geminiProvider.generateBriefing({
@@ -196,16 +205,23 @@ export function App() {
           topic,
           angleId,
           length,
-          useWebSearch: settings.useWebSearch,
+          useWebSearch: useSearch,
+          searchMode: settings.searchMode,
           customQuestion,
         });
 
         const nowIso = new Date().toISOString();
-        const grounded = buildGroundedSegments(
-          result.rawText,
-          result.groundingMetadata,
-          nowIso
-        );
+        const grounded = result.prebuiltSources
+          ? buildSegmentsWithPrebuiltSources(
+              result.rawText,
+              result.prebuiltSources,
+              result.searchQueries ?? []
+            )
+          : buildGroundedSegments(
+              result.rawText,
+              result.groundingMetadata,
+              nowIso
+            );
         const angle = getAngleById(angleId);
 
         const newBriefing: Briefing = {
@@ -222,6 +238,8 @@ export function App() {
           sources: grounded.sources,
           searchQueries: grounded.searchQueries,
           verifiedWithSearch: grounded.verifiedWithSearch,
+          sourceProvider:
+            result.sourceProvider ?? (useSearch ? 'google_search' : 'none'),
           isDemo: false,
           favorite: false,
           createdAt: nowIso,
@@ -254,26 +272,36 @@ export function App() {
         setTopics(nextTopics);
         setSelectedBriefingId(newBriefing.id);
 
-        setSettings((prev) =>
-          recordApiUsage(prev, {
+        if (result.fallbackNotice) {
+          setNoticeMsg(result.fallbackNotice);
+        }
+
+        setSettings((prev) => {
+          const withUsage = recordApiUsage(prev, {
             inputTokens: result.inputTokens,
             outputTokens: result.outputTokens,
-            usedSearch: settings.useWebSearch,
-          })
-        );
+            usedSearch: result.sourceProvider === 'google_search',
+          });
+          if (result.modelUsed && result.modelUsed !== prev.modelId) {
+            return saveSettings({ ...withUsage, modelId: result.modelUsed });
+          }
+          return withUsage;
+        });
       } catch (err) {
         if (err instanceof AIError) {
           setErrorMsg(err.message);
           setErrorHint(err.recoverableHint ?? null);
+          setErrorRawDetail(err.rawDetail ?? null);
         } else {
           setErrorMsg('Ocurrió un problema inesperado al consultar Gemini.');
           setErrorHint(null);
+          setErrorRawDetail(null);
         }
       } finally {
         setIsGenerating(false);
       }
     },
-    [settings.apiKey, settings.modelId, settings.useWebSearch]
+    [settings.apiKey, settings.modelId, settings.useWebSearch, settings.searchMode]
   );
 
   const openTopic = useCallback(
@@ -292,6 +320,8 @@ export function App() {
       setSelectedLength(len);
       setErrorMsg(null);
       setErrorHint(null);
+      setErrorRawDetail(null);
+      setNoticeMsg(null);
 
       let rolled = '';
       if (angle === 'random') {
@@ -341,6 +371,8 @@ export function App() {
       setSelectedAngle(angleId);
       setErrorMsg(null);
       setErrorHint(null);
+      setErrorRawDetail(null);
+      setNoticeMsg(null);
 
       if (angleId === 'random' && !forceRefresh) {
         const nextQ = rollRandomQuestion(
@@ -524,6 +556,7 @@ export function App() {
       setIsSendingChat(true);
       setErrorMsg(null);
       setErrorHint(null);
+      setErrorRawDetail(null);
 
       const userTurn: ChatTurn = {
         id: makeId('turn'),
@@ -584,8 +617,10 @@ export function App() {
         if (err instanceof AIError) {
           setErrorMsg(err.message);
           setErrorHint(err.recoverableHint ?? null);
+          setErrorRawDetail(err.rawDetail ?? null);
         } else {
           setErrorMsg('No se pudo responder la pregunta.');
+          setErrorRawDetail(null);
         }
       } finally {
         setIsSendingChat(false);
@@ -755,6 +790,9 @@ export function App() {
               isSendingChat={isSendingChat}
               errorMsg={errorMsg}
               errorHint={errorHint}
+              errorRawDetail={errorRawDetail}
+              noticeMsg={noticeMsg}
+              activeModelId={settings.modelId}
               hasApiKey={hasApiKey}
               player={player}
               defaultSpeechRate={settings.speechRate}
@@ -762,6 +800,8 @@ export function App() {
                 setSelectedTopicId(null);
                 setErrorMsg(null);
                 setErrorHint(null);
+                setErrorRawDetail(null);
+                setNoticeMsg(null);
               }}
               onEditTopic={() => {
                 setEditingTopic(selectedTopic);
@@ -786,6 +826,19 @@ export function App() {
                   selectedAngle === 'random' ? randomQuestion : undefined
                 )
               }
+              onRetryWithoutSearch={() =>
+                void runLiveBriefing(
+                  selectedTopic,
+                  selectedAngle,
+                  selectedLength,
+                  selectedAngle === 'random' ? randomQuestion : undefined,
+                  false
+                )
+              }
+              onOpenSettings={() => {
+                setSelectedTopicId(null);
+                setActiveTab('settings');
+              }}
               onToggleFavorite={(b) => void handleToggleFavorite(b)}
               onPlayNative={handlePlayNative}
               onPlayHd={(b) => void handlePlayHd(b)}

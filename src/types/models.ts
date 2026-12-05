@@ -26,6 +26,8 @@ export type BriefingLength = 'short' | 'long';
 
 export type AudioEngineMode = 'native' | 'gemini_tts';
 
+export type NewsSearchMode = 'auto_free' | 'gdelt' | 'google_grounding';
+
 export type AppTab = 'home' | 'library' | 'settings';
 
 export interface Topic {
@@ -85,6 +87,7 @@ export interface Briefing {
   sources: VerifiedSource[];
   searchQueries: string[];
   verifiedWithSearch: boolean;
+  sourceProvider?: 'gdelt' | 'google_search' | 'none' | 'demo';
   isDemo?: boolean;
   favorite?: boolean;
   createdAt: string;
@@ -117,6 +120,7 @@ export interface AppSettings {
   nativeVoiceURI: string;
   defaultLength: BriefingLength;
   useWebSearch: boolean;
+  searchMode: NewsSearchMode;
   defaultAudioMode: AudioEngineMode;
   theme: 'light' | 'dark';
   speechRate: number;

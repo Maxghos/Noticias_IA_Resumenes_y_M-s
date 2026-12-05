@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Cpu,
   Download,
   KeyRound,
@@ -10,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppSettings, ModelOption } from '../types/models';
+import type { AppSettings, ModelOption, NewsSearchMode } from '../types/models';
 import {
   GEMINI_TTS_MODELS,
   GEMINI_TTS_VOICES,
@@ -45,6 +46,8 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [models, setModels] = useState<ModelOption[]>(PRESET_GEMINI_MODELS);
   const [detecting, setDetecting] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ ok: boolean; detail: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [spanishVoices, setSpanishVoices] = useState<SpeechSynthesisVoice[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -70,19 +73,35 @@ export function SettingsView({
     }
     setDetecting(true);
     setStatusMessage(null);
+    setProbeResult(null);
     try {
       const detected = await geminiProvider.listAvailableModels(settings.apiKey);
       const mergedMap = new Map<string, ModelOption>();
       PRESET_GEMINI_MODELS.forEach((m) => mergedMap.set(m.id, m));
       detected.forEach((m) => mergedMap.set(m.id, m));
       setModels(Array.from(mergedMap.values()));
-      setStatusMessage(`Se detectaron ${detected.length} modelos activos en tu cuenta.`);
+      setStatusMessage(`Se detectaron ${detected.length} modelos de texto compatibles en tu cuenta.`);
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : 'No se pudieron listar modelos.'
       );
     } finally {
       setDetecting(false);
+    }
+  };
+
+  const handleProbeModel = async () => {
+    if (!settings.apiKey.trim()) {
+      onOpenApiKeyModal();
+      return;
+    }
+    setProbing(true);
+    setProbeResult(null);
+    try {
+      const res = await geminiProvider.probeModel(settings.apiKey, settings.modelId);
+      setProbeResult({ ok: res.ok, detail: res.detail });
+    } finally {
+      setProbing(false);
     }
   };
 
@@ -173,22 +192,35 @@ export function SettingsView({
 
       {/* Model & Search Quota Controls */}
       <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="section-header">
+        <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cpu size={18} color="var(--accent)" />
             <h3 className="section-title">Modelo de IA y búsqueda</h3>
           </div>
-          <button
-            id="settings-detect-models-btn"
-            type="button"
-            className="chip-btn"
-            style={{ minHeight: 34, fontSize: '0.76rem' }}
-            onClick={handleDetectModels}
-            disabled={detecting}
-          >
-            {detecting ? <Loader2 size={13} /> : <RefreshCw size={13} />}
-            <span>Detectar (0 tok)</span>
-          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              id="settings-probe-model-btn"
+              type="button"
+              className="chip-btn is-accent-soft"
+              style={{ minHeight: 34, fontSize: '0.76rem' }}
+              onClick={handleProbeModel}
+              disabled={probing}
+            >
+              {probing ? <Loader2 size={13} /> : <Activity size={13} />}
+              <span>Probar cuota</span>
+            </button>
+            <button
+              id="settings-detect-models-btn"
+              type="button"
+              className="chip-btn"
+              style={{ minHeight: 34, fontSize: '0.76rem' }}
+              onClick={handleDetectModels}
+              disabled={detecting}
+            >
+              {detecting ? <Loader2 size={13} /> : <RefreshCw size={13} />}
+              <span>Detectar (0 tok)</span>
+            </button>
+          </div>
         </div>
 
         <div className="field-group">
@@ -199,7 +231,10 @@ export function SettingsView({
             id="settings-model-select"
             className="text-input text-input-rect"
             value={settings.modelId}
-            onChange={(e) => onUpdateSettings({ modelId: e.target.value })}
+            onChange={(e) => {
+              setProbeResult(null);
+              onUpdateSettings({ modelId: e.target.value });
+            }}
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>
@@ -209,13 +244,50 @@ export function SettingsView({
           </select>
         </div>
 
+        {probeResult && (
+          <div
+            className={`alert-box ${probeResult.ok ? 'is-info' : 'is-error'}`}
+            style={{ fontSize: '0.8rem', wordBreak: 'break-word' }}
+          >
+            {probeResult.detail}
+          </div>
+        )}
+
+        <div className="field-group">
+          <label className="field-label" htmlFor="settings-search-mode-select">
+            Fuente de búsqueda de noticias
+          </label>
+          <select
+            id="settings-search-mode-select"
+            className="text-input text-input-rect"
+            value={settings.searchMode}
+            onChange={(e) =>
+              onUpdateSettings({ searchMode: e.target.value as NewsSearchMode })
+            }
+          >
+            <option value="auto_free">
+              Auto gratis: GDELT (0 tok) + respaldo Gemini
+            </option>
+            <option value="gdelt">
+              Solo GDELT (máximo ahorro en Free Tier)
+            </option>
+            <option value="google_grounding">
+              Google Search Grounding directo (requiere cuota Google)
+            </option>
+          </select>
+          <span style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
+            Tip Free Tier: usar <strong>Flash-Lite</strong> +{' '}
+            <strong>Auto gratis (GDELT)</strong> evita el límite 0 de búsqueda en cuentas nuevas sin tarjeta.
+          </span>
+        </div>
+
         <div className="toggle-row">
           <div>
             <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-              Google Search Grounding
+              Búsqueda de noticias en vivo
             </div>
             <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-              Trae noticias actuales y enlaces reales para citas APA 7
+              Trae titulares recientes y enlaces reales para citas APA 7
             </div>
           </div>
           <button
@@ -224,7 +296,7 @@ export function SettingsView({
             className={`switch-btn ${settings.useWebSearch ? 'is-on' : ''}`}
             onClick={() => onUpdateSettings({ useWebSearch: !settings.useWebSearch })}
             aria-pressed={settings.useWebSearch}
-            aria-label="Activar Google Search"
+            aria-label="Activar búsqueda en vivo"
           >
             <span className="switch-thumb" />
           </button>

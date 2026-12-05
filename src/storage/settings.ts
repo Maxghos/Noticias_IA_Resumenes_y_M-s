@@ -22,17 +22,26 @@ export function createEmptyUsageStats(dayKey: string = getLocalDayKey()): UsageS
 export function getDefaultSettings(): AppSettings {
   return {
     apiKey: '',
-    modelId: 'gemini-3.8-flash',
+    modelId: 'gemini-3.5-flash-lite',
     ttsModelId: 'gemini-3.8-flash-lite-tts',
     ttsVoice: 'Kore',
     nativeVoiceURI: '',
     defaultLength: 'short',
     useWebSearch: true,
+    searchMode: 'auto_free',
     defaultAudioMode: 'native',
     theme: 'light',
     speechRate: 1,
     usageStats: createEmptyUsageStats(),
   };
+}
+
+function isStaleOrZeroQuotaModel(modelId?: string): boolean {
+  if (!modelId || !modelId.trim()) return true;
+  return (
+    /^gemini-(1\.5|2\.0)/i.test(modelId) ||
+    /(image|live|audio|tts|embedding|imagen|veo|aqa)/i.test(modelId)
+  );
 }
 
 function normalizeUsageStats(stats?: Partial<UsageStats>): UsageStats {
@@ -64,9 +73,14 @@ export function loadSettings(): AppSettings {
       return { ...defaults, apiKey: rawKey };
     }
     const parsed = JSON.parse(rawSettings) as Partial<AppSettings>;
+    const migratedModel = isStaleOrZeroQuotaModel(parsed.modelId)
+      ? defaults.modelId
+      : (parsed.modelId as string);
     return {
       ...defaults,
       ...parsed,
+      modelId: migratedModel,
+      searchMode: parsed.searchMode ?? defaults.searchMode,
       apiKey: rawKey || (typeof parsed.apiKey === 'string' ? parsed.apiKey : ''),
       usageStats: normalizeUsageStats(parsed.usageStats),
     };

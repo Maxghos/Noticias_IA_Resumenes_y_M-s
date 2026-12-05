@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, KeyRound, Loader2, Shield, X } from 'lucide-react';
-import { geminiProvider } from '../services/ai/geminiProvider';
+import { geminiProvider, pickBestFreeModel } from '../services/ai/geminiProvider';
 
 interface ApiKeyModalProps {
   isOpen: boolean;
@@ -51,13 +51,12 @@ export function ApiKeyModal({
     setSuccessMsg(null);
     try {
       const models = await geminiProvider.listAvailableModels(cleaned);
-      const preferred =
-        models.find((m) => m.id === 'gemini-3.8-flash')?.id ??
-        models.find((m) => m.id.includes('flash'))?.id ??
-        models[0]?.id;
-      setSuccessMsg(`Clave validada (${models.length} modelos disponibles).`);
+      const preferred = pickBestFreeModel(models);
+      setSuccessMsg(
+        `Clave validada (${models.length} modelos) · Seleccionado: ${preferred}`
+      );
       onSaveKey(cleaned, preferred);
-      setTimeout(() => onClose(), 550);
+      setTimeout(() => onClose(), 650);
     } catch (err) {
       setError(
         err instanceof Error

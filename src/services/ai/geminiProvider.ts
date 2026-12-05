@@ -1,8 +1,9 @@
 import type { ModelOption } from '../../types/models';
 import { getAngleById } from '../../data/angles';
-import { buildDateWindow } from '../../utils/time';
+import { buildDateWindow, getDaysSince } from '../../utils/time';
 import { cleanForSpeech } from '../../utils/sentences';
 import { buildGroundedSegments, type GeminiGroundingMetadata } from '../citations';
+import { buildFreeNewsContextBlock, searchGdeltNews } from '../freeNewsSearch';
 import {
   AIError,
   type FollowUpParams,
@@ -15,17 +16,49 @@ import {
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
+export const FREE_TIER_MODEL_PRIORITY: string[] = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
+  'gemma-3-27b-it',
+];
+
 export const PRESET_GEMINI_MODELS: ModelOption[] = [
   {
-    id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    hint: 'Recomendado · Equilibrio ideal entre calidad y velocidad',
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite (Recomendado Free Tier)',
+    hint: 'Mayor cuota gratuita diaria, rápido y muy económico en tokens',
     supportsSearch: true,
   },
   {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite',
-    hint: 'Ahorro máximo de cuota gratuita y respuestas muy rápidas',
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash-Lite',
+    hint: 'Alternativa ligera con amplia cuota gratuita',
+    supportsSearch: true,
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
+    hint: 'Modelo ligero de alta disponibilidad en cuentas previas',
+    supportsSearch: true,
+  },
+  {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash',
+    hint: 'Mayor calidad, pero cuota gratuita más baja',
+    supportsSearch: true,
+  },
+  {
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3 Flash Preview',
+    hint: 'Opción alternativa de la familia Gemini 3',
     supportsSearch: true,
   },
   {
@@ -35,10 +68,10 @@ export const PRESET_GEMINI_MODELS: ModelOption[] = [
     supportsSearch: true,
   },
   {
-    id: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite',
-    hint: 'Alternativa ligera compatible con cuentas y proyectos previos',
-    supportsSearch: true,
+    id: 'gemma-4-31b-it',
+    label: 'Gemma 4 31B (Gratis sin Grounding)',
+    hint: 'Respaldo gratuito ideal junto con búsqueda GDELT',
+    supportsSearch: false,
   },
 ];
 
@@ -63,6 +96,50 @@ export const GEMINI_TTS_VOICES = [
   { id: 'Fenrir', label: 'Fenrir · Profunda y directa' },
   { id: 'Zephyr', label: 'Zephyr · Serena y fluida' },
 ];
+
+export function isTextFreeTierCandidate(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  if (!lower) return false;
+  if (lower.startsWith('gemini-1.5') || lower.startsWith('gemini-2.0')) {
+    return false;
+  }
+  const blockedSubstrings = [
+    'embedding',
+    'imagen',
+    'image',
+    'veo',
+    'tts',
+    'aqa',
+    'live',
+    'audio',
+    'robotics',
+    'computer-use',
+    'lyria',
+    'deep-research',
+  ];
+  return !blockedSubstrings.some((b) => lower.includes(b));
+}
+
+export function getFreeTierRank(modelId: string): number {
+  const idx = FREE_TIER_MODEL_PRIORITY.indexOf(modelId);
+  if (idx !== -1) return idx;
+  const lower = modelId.toLowerCase();
+  if (lower.includes('flash-lite')) return 100;
+  if (lower.includes('flash')) return 200;
+  if (lower.startsWith('gemma-')) return 300;
+  return 500;
+}
+
+export function pickBestFreeModel(models: ModelOption[]): string {
+  const eligible = models.filter((m) => isTextFreeTierCandidate(m.id));
+  if (eligible.length === 0) {
+    return FREE_TIER_MODEL_PRIORITY[0];
+  }
+  const sorted = [...eligible].sort(
+    (a, b) => getFreeTierRank(a.id) - getFreeTierRank(b.id)
+  );
+  return sorted[0].id;
+}
 
 interface GeminiGenerateResponse {
   candidates?: Array<{
@@ -113,7 +190,11 @@ interface InteractionsResponse {
   };
 }
 
-function classifyGeminiHttpError(status: number, rawMessage: string): AIError {
+function classifyGeminiHttpError(
+  status: number,
+  rawMessage: string,
+  modelId?: string
+): AIError {
   const lower = rawMessage.toLowerCase();
 
   if (
@@ -128,20 +209,10 @@ function classifyGeminiHttpError(status: number, rawMessage: string): AIError {
       'Tu API Key de Google Gemini no es válida o no tiene permisos para este endpoint.',
       {
         status,
+        rawDetail: rawMessage,
+        modelId,
         recoverableHint:
           'Verifica que copiaste la clave completa desde Google AI Studio sin espacios extra.',
-      }
-    );
-  }
-
-  if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
-    return new AIError(
-      'QUOTA_EXCEEDED',
-      'Alcanzaste el límite gratuito por minuto o del día de tu API Key.',
-      {
-        status,
-        recoverableHint:
-          'Espera 1 minuto o cambia en Ajustes a Flash-Lite (tiene mayor cuota gratuita).',
       }
     );
   }
@@ -150,15 +221,51 @@ function classifyGeminiHttpError(status: number, rawMessage: string): AIError {
     lower.includes('google_search') ||
     lower.includes('search grounding') ||
     lower.includes('grounding') ||
-    lower.includes('tool')
+    lower.includes('tool use') ||
+    (lower.includes('tool') && lower.includes('not supported'))
   ) {
     return new AIError(
       'GROUNDING_UNAVAILABLE',
-      'Este modelo o nivel de clave no permitió búsqueda web de Google en esta llamada.',
+      'Tu cuenta o modelo gratuito no permite Google Search Grounding directo en esta llamada.',
       {
         status,
+        rawDetail: rawMessage,
+        modelId,
         recoverableHint:
-          'Prueba desactivar temporalmente "Búsqueda web" o cambia a otro modelo en Ajustes.',
+          'Usa el modo "Auto gratis (GDELT + respaldo)" en Ajustes o reintenta sin búsqueda de Google.',
+      }
+    );
+  }
+
+  if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
+    const isZeroLimit =
+      /limit\s*:\s*0\b/i.test(rawMessage) ||
+      lower.includes('free_tier') ||
+      lower.includes('free tier');
+
+    if (isZeroLimit) {
+      return new AIError(
+        'QUOTA_EXCEEDED',
+        `El modelo ${modelId ?? 'seleccionado'} (o su búsqueda Google) tiene cuota gratuita en 0 para esta clave nueva.`,
+        {
+          status,
+          rawDetail: rawMessage,
+          modelId,
+          recoverableHint:
+            'En cuentas nuevas de AI Studio sin tarjeta, Google asigna cuota 0 a varios modelos o a Google Search Grounding. Prueba Gemini 3.5 Flash-Lite, Gemma 4 o "Auto gratis (GDELT)".',
+        }
+      );
+    }
+
+    return new AIError(
+      'QUOTA_EXCEEDED',
+      `Alcanzaste el límite de solicitudes por minuto o del día en ${modelId ?? 'tu API Key'}.`,
+      {
+        status,
+        rawDetail: rawMessage,
+        modelId,
+        recoverableHint:
+          'Espera 1 minuto si fue por RPM o cambia a Flash-Lite / Gemma en Ajustes.',
       }
     );
   }
@@ -166,11 +273,13 @@ function classifyGeminiHttpError(status: number, rawMessage: string): AIError {
   if (status === 404 || lower.includes('not found') || lower.includes('no longer available')) {
     return new AIError(
       'MODEL_NOT_FOUND',
-      'El modelo seleccionado no está disponible para tu proyecto.',
+      `El modelo ${modelId ?? ''} no está disponible para tu proyecto.`,
       {
         status,
+        rawDetail: rawMessage,
+        modelId,
         recoverableHint:
-          'Abre Ajustes y pulsa "Detectar modelos disponibles" para elegir uno activo en tu cuenta.',
+          'Abre Ajustes y pulsa "Detectar (0 tok)" para elegir uno activo en tu cuenta.',
       }
     );
   }
@@ -178,14 +287,15 @@ function classifyGeminiHttpError(status: number, rawMessage: string): AIError {
   return new AIError(
     'UNKNOWN',
     rawMessage || `Error HTTP ${status} de Gemini.`,
-    { status }
+    { status, rawDetail: rawMessage, modelId }
   );
 }
 
 async function fetchGeminiJson<T>(
   url: string,
   apiKey: string,
-  init: RequestInit
+  init: RequestInit,
+  modelId?: string
 ): Promise<T> {
   if (!apiKey.trim()) {
     throw new AIError(
@@ -210,7 +320,8 @@ async function fetchGeminiJson<T>(
   } catch {
     throw new AIError(
       'NETWORK_ERROR',
-      'No se pudo conectar con la API de Google Gemini. Revisa tu conexión a internet.'
+      'No se pudo conectar con la API de Google Gemini. Revisa tu conexión a internet.',
+      { modelId }
     );
   }
 
@@ -224,7 +335,7 @@ async function fetchGeminiJson<T>(
   if (!response.ok) {
     const errObj = (payload as { error?: { message?: string } } | null)?.error;
     const msg = errObj?.message || response.statusText || 'Error en la solicitud';
-    throw classifyGeminiHttpError(response.status, msg);
+    throw classifyGeminiHttpError(response.status, msg, modelId);
   }
 
   return payload as T;
@@ -332,13 +443,22 @@ function buildAudioBlobFromBytes(bytes: Uint8Array, mimeType?: string): {
     };
   }
 
-  // Raw PCM (default 24 kHz 16-bit mono from Gemini audio outputs)
   const wav = wrapPcm16AsWav(bytes, 24000, 1);
   const wavAb = wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer;
   return {
     blob: new Blob([wavAb], { type: 'audio/wav' }),
     mimeType: 'audio/wav',
   };
+}
+
+function isRetryableModelFailure(err: unknown): boolean {
+  if (!(err instanceof AIError)) return false;
+  if (err.code === 'MODEL_NOT_FOUND') return true;
+  if (err.code === 'QUOTA_EXCEEDED') {
+    const raw = err.rawDetail ?? '';
+    return /limit\s*:\s*0\b/i.test(raw) || /free_tier/i.test(raw);
+  }
+  return false;
 }
 
 export class GeminiNewsProvider implements NewsAIProvider {
@@ -360,7 +480,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
     }
 
     const data = await fetchGeminiJson<ListModelsResponse>(
-      `${GEMINI_BASE}/models?pageSize=60`,
+      `${GEMINI_BASE}/models?pageSize=200`,
       apiKey,
       { method: 'GET' }
     );
@@ -369,14 +489,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
       .filter((m) => {
         const id = (m.name ?? '').replace(/^models\//, '');
         const methods = m.supportedGenerationMethods ?? [];
-        const isTextCandidate =
-          methods.includes('generateContent') &&
-          !id.includes('embedding') &&
-          !id.includes('imagen') &&
-          !id.includes('veo') &&
-          !id.includes('tts') &&
-          !id.includes('aqa');
-        return Boolean(id) && isTextCandidate;
+        return methods.includes('generateContent') && isTextFreeTierCandidate(id);
       })
       .map((m) => {
         const id = (m.name ?? '').replace(/^models\//, '');
@@ -385,11 +498,127 @@ export class GeminiNewsProvider implements NewsAIProvider {
           id,
           label: preset?.label ?? m.displayName ?? id,
           hint: preset?.hint ?? 'Disponible en tu cuenta de AI Studio',
-          supportsSearch: true,
+          supportsSearch: preset?.supportsSearch ?? !id.toLowerCase().startsWith('gemma-'),
         } satisfies ModelOption;
-      });
+      })
+      .sort((a, b) => getFreeTierRank(a.id) - getFreeTierRank(b.id));
 
     return models.length > 0 ? models : PRESET_GEMINI_MODELS;
+  }
+
+  async probeModel(
+    apiKey: string,
+    modelId: string
+  ): Promise<{ ok: boolean; modelId: string; detail: string }> {
+    try {
+      const data = await fetchGeminiJson<GeminiGenerateResponse>(
+        `${GEMINI_BASE}/models/${encodeURIComponent(modelId)}:generateContent`,
+        apiKey,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Responde solo: OK' }] }],
+            generationConfig: { maxOutputTokens: 8, temperature: 0 },
+          }),
+        },
+        modelId
+      );
+      const reply = (data.candidates?.[0]?.content?.parts ?? [])
+        .map((p) => p.text ?? '')
+        .join('')
+        .trim();
+      return {
+        ok: true,
+        modelId,
+        detail: `Modelo ${modelId} activo y respondiendo (${reply || 'OK'}).`,
+      };
+    } catch (err) {
+      if (err instanceof AIError) {
+        return {
+          ok: false,
+          modelId,
+          detail: err.rawDetail
+            ? `${err.message} (${err.rawDetail})`
+            : err.message,
+        };
+      }
+      return {
+        ok: false,
+        modelId,
+        detail: 'No se pudo probar el modelo seleccionado.',
+      };
+    }
+  }
+
+  private async callTextGeneration(params: {
+    apiKey: string;
+    preferredModelId: string;
+    systemText: string;
+    promptText: string;
+    maxOutputTokens: number;
+    useGoogleSearchTool: boolean;
+  }): Promise<{ data: GeminiGenerateResponse; modelUsed: string }> {
+    const backups = FREE_TIER_MODEL_PRIORITY.filter(
+      (id) =>
+        id !== params.preferredModelId &&
+        (!params.useGoogleSearchTool || !id.startsWith('gemma-'))
+    ).slice(0, 2);
+
+    const candidates = [params.preferredModelId, ...backups];
+    let lastError: unknown;
+
+    for (const modelId of candidates) {
+      const isGemma = modelId.toLowerCase().startsWith('gemma-');
+      const useSearch = params.useGoogleSearchTool && !isGemma;
+
+      const userPrompt = isGemma
+        ? `${params.systemText}\n\n${params.promptText}`
+        : params.promptText;
+
+      const body: Record<string, unknown> = {
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: params.maxOutputTokens,
+        },
+      };
+
+      if (!isGemma) {
+        body.systemInstruction = {
+          parts: [{ text: params.systemText }],
+        };
+      }
+
+      if (useSearch) {
+        body.tools = [{ google_search: {} }];
+      }
+
+      try {
+        const data = await fetchGeminiJson<GeminiGenerateResponse>(
+          `${GEMINI_BASE}/models/${encodeURIComponent(modelId)}:generateContent`,
+          params.apiKey,
+          {
+            method: 'POST',
+            body: JSON.stringify(body),
+          },
+          modelId
+        );
+        return { data, modelUsed: modelId };
+      } catch (err) {
+        lastError = err;
+        if (err instanceof AIError && err.code === 'INVALID_KEY') {
+          throw err;
+        }
+        if (err instanceof AIError && err.code === 'GROUNDING_UNAVAILABLE') {
+          throw err;
+        }
+        if (!isRetryableModelFailure(err)) {
+          throw err;
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   async generateBriefing(
@@ -409,48 +638,170 @@ export class GeminiNewsProvider implements NewsAIProvider {
         ? `Pregunta específica a responder: "${params.customQuestion}".`
         : `Enfoque (${angle.label}): ${angle.promptDirective}`;
 
-    const promptText = [
-      `Tema: "${params.topic.title}"${params.topic.subtitle ? ` (${params.topic.subtitle})` : ''}.`,
-      promptRange,
-      focusLine,
-      `Extensión estricta: ${wordBudget}.`,
-      `Formato exacto:`,
-      `TITULAR: <frase corta de máximo 12 palabras con el dato central>`,
-      `<párrafo(s) corridos listos para leerse en voz alta como nota de voz, con oraciones claras y bien puntuadas, sin viñetas ni markdown ni URLs>.`,
-      params.useWebSearch
-        ? 'Basa cada afirmación en información verificada reciente y prioriza fuentes periodísticas u oficiales confiables.'
-        : 'Si no tienes certeza de un evento posterior a tu conocimiento, dilo honestamente sin inventar.',
-    ].join('\n');
+    const systemText =
+      'Eres el editor de audio de QuickNewsNow. Hablas en español claro, directo y natural, pensado para escucharse en celular. Cero viñetas, cero asteriscos, cero saludos de relleno, cero URLs habladas.';
 
-    const body: Record<string, unknown> = {
-      systemInstruction: {
-        parts: [
-          {
-            text: 'Eres el editor de audio de QuickNewsNow. Hablas en español claro, directo y natural, pensado para escucharse en celular. Cero viñetas, cero asteriscos, cero saludos de relleno, cero URLs habladas.',
-          },
-        ],
-      },
-      contents: [{ role: 'user', parts: [{ text: promptText }] }],
-      generationConfig: {
-        temperature: 0.35,
-        maxOutputTokens,
-      },
-    };
+    const buildPrompt = (extraContext?: string, hasGroundedSources?: boolean) =>
+      [
+        `Tema: "${params.topic.title}"${params.topic.subtitle ? ` (${params.topic.subtitle})` : ''}.`,
+        promptRange,
+        focusLine,
+        extraContext ? `\n${extraContext}\n` : '',
+        `Extensión estricta: ${wordBudget}.`,
+        `Formato exacto:`,
+        `TITULAR: <frase corta de máximo 12 palabras con el dato central>`,
+        `<párrafo(s) corridos listos para leerse en voz alta como nota de voz, con oraciones claras y bien puntuadas, sin viñetas ni markdown ni URLs>.`,
+        hasGroundedSources
+          ? 'Basa cada afirmación en los titulares entregados e incluye las referencias [1], [2] al final de las oraciones correspondientes. No inventes hechos fuera de esas fuentes.'
+          : params.useWebSearch
+            ? 'Basa cada afirmación en información verificada reciente y prioriza fuentes periodísticas u oficiales confiables.'
+            : 'Si no tienes certeza de un evento posterior a tu conocimiento, dilo honestamente sin inventar.',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-    if (params.useWebSearch) {
-      body.tools = [{ google_search: {} }];
+    const daysAgo = getDaysSince(params.topic.lastCheckedAt);
+    const searchDays = daysAgo === null ? 7 : Math.max(2, Math.min(30, daysAgo + 1));
+    const searchMode = params.searchMode ?? 'auto_free';
+
+    let finalData: GeminiGenerateResponse | null = null;
+    let modelUsed = params.modelId;
+    let prebuiltSources: GenerateBriefingResult['prebuiltSources'];
+    let searchQueries: string[] | undefined;
+    let sourceProvider: GenerateBriefingResult['sourceProvider'] = 'none';
+    let fallbackNotice: string | undefined;
+
+    if (params.useWebSearch && (searchMode === 'auto_free' || searchMode === 'gdelt')) {
+      const gdelt = await searchGdeltNews({
+        topicTitle: params.topic.title,
+        subtitle: params.topic.subtitle,
+        days: searchDays,
+        maxRecords: 7,
+      });
+
+      if (gdelt.sources.length > 0) {
+        const contextBlock = buildFreeNewsContextBlock(gdelt.sources);
+        const res = await this.callTextGeneration({
+          apiKey: params.apiKey,
+          preferredModelId: params.modelId,
+          systemText,
+          promptText: buildPrompt(contextBlock, true),
+          maxOutputTokens,
+          useGoogleSearchTool: false,
+        });
+        finalData = res.data;
+        modelUsed = res.modelUsed;
+        prebuiltSources = gdelt.sources;
+        searchQueries = [gdelt.query];
+        sourceProvider = 'gdelt';
+      } else if (searchMode === 'gdelt') {
+        const res = await this.callTextGeneration({
+          apiKey: params.apiKey,
+          preferredModelId: params.modelId,
+          systemText,
+          promptText: buildPrompt(undefined, false),
+          maxOutputTokens,
+          useGoogleSearchTool: false,
+        });
+        finalData = res.data;
+        modelUsed = res.modelUsed;
+        sourceProvider = 'none';
+        fallbackNotice =
+          'GDELT no encontró titulares recientes exactos; se generó el resumen directo sin búsqueda web.';
+      }
     }
 
-    const data = await fetchGeminiJson<GeminiGenerateResponse>(
-      `${GEMINI_BASE}/models/${encodeURIComponent(params.modelId)}:generateContent`,
-      params.apiKey,
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }
-    );
+    if (!finalData && params.useWebSearch) {
+      // Either google_grounding mode, or auto_free when GDELT returned 0 articles
+      try {
+        const res = await this.callTextGeneration({
+          apiKey: params.apiKey,
+          preferredModelId: params.modelId,
+          systemText,
+          promptText: buildPrompt(undefined, false),
+          maxOutputTokens,
+          useGoogleSearchTool: true,
+        });
+        finalData = res.data;
+        modelUsed = res.modelUsed;
+        sourceProvider = 'google_search';
+      } catch (err) {
+        const groundingBlocked =
+          err instanceof AIError &&
+          (err.code === 'GROUNDING_UNAVAILABLE' ||
+            (err.code === 'QUOTA_EXCEEDED' &&
+              (/limit\s*:\s*0\b/i.test(err.rawDetail ?? '') ||
+                /grounding|search/i.test(err.rawDetail ?? ''))));
 
-    const candidate = data.candidates?.[0];
+        if (!groundingBlocked) {
+          throw err;
+        }
+
+        // Try GDELT if we were in google_grounding mode, otherwise degrade to pure model text
+        if (searchMode === 'google_grounding') {
+          const gdelt = await searchGdeltNews({
+            topicTitle: params.topic.title,
+            subtitle: params.topic.subtitle,
+            days: searchDays,
+            maxRecords: 7,
+          });
+          if (gdelt.sources.length > 0) {
+            const contextBlock = buildFreeNewsContextBlock(gdelt.sources);
+            const res = await this.callTextGeneration({
+              apiKey: params.apiKey,
+              preferredModelId: params.modelId,
+              systemText,
+              promptText: buildPrompt(contextBlock, true),
+              maxOutputTokens,
+              useGoogleSearchTool: false,
+            });
+            finalData = res.data;
+            modelUsed = res.modelUsed;
+            prebuiltSources = gdelt.sources;
+            searchQueries = [gdelt.query];
+            sourceProvider = 'gdelt';
+            fallbackNotice =
+              'Tu clave gratuita no permitió Google Search Grounding; se usaron noticias gratis vía GDELT (0 tokens).';
+          }
+        }
+
+        if (!finalData) {
+          const res = await this.callTextGeneration({
+            apiKey: params.apiKey,
+            preferredModelId: params.modelId,
+            systemText,
+            promptText: buildPrompt(undefined, false),
+            maxOutputTokens,
+            useGoogleSearchTool: false,
+          });
+          finalData = res.data;
+          modelUsed = res.modelUsed;
+          sourceProvider = 'none';
+          fallbackNotice =
+            'Tu clave gratuita no tiene cuota para Google Search Grounding; se generó respuesta directa sin búsqueda web.';
+        }
+      }
+    }
+
+    if (!finalData) {
+      const res = await this.callTextGeneration({
+        apiKey: params.apiKey,
+        preferredModelId: params.modelId,
+        systemText,
+        promptText: buildPrompt(undefined, false),
+        maxOutputTokens,
+        useGoogleSearchTool: false,
+      });
+      finalData = res.data;
+      modelUsed = res.modelUsed;
+      sourceProvider = 'none';
+    }
+
+    if (modelUsed !== params.modelId && !fallbackNotice) {
+      fallbackNotice = `Se cambió automáticamente a ${modelUsed} porque ${params.modelId} no tenía cuota gratuita activa.`;
+    }
+
+    const candidate = finalData.candidates?.[0];
     const rawOutput = (candidate?.content?.parts ?? [])
       .map((p) => p.text ?? '')
       .join('')
@@ -459,7 +810,8 @@ export class GeminiNewsProvider implements NewsAIProvider {
     if (!rawOutput) {
       throw new AIError(
         'UNKNOWN',
-        'Gemini devolvió una respuesta vacía. Intenta actualizar nuevamente.'
+        'Gemini devolvió una respuesta vacía. Intenta actualizar nuevamente.',
+        { modelId: modelUsed }
       );
     }
 
@@ -472,9 +824,13 @@ export class GeminiNewsProvider implements NewsAIProvider {
       headline,
       rawText: narrative,
       groundingMetadata: candidate?.groundingMetadata,
-      inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
-      outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
-      modelUsed: params.modelId,
+      prebuiltSources,
+      searchQueries,
+      sourceProvider,
+      fallbackNotice,
+      inputTokens: finalData.usageMetadata?.promptTokenCount ?? 0,
+      outputTokens: finalData.usageMetadata?.candidatesTokenCount ?? 0,
+      modelUsed,
       dateWindowLabel,
     };
   }
@@ -485,6 +841,9 @@ export class GeminiNewsProvider implements NewsAIProvider {
       role: turn.role === 'user' ? 'user' : 'model',
       parts: [{ text: turn.text }],
     }));
+
+    const isGemma = params.modelId.toLowerCase().startsWith('gemma-');
+    const useSearch = params.useWebSearch && !isGemma;
 
     const contents = [
       {
@@ -514,7 +873,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
       },
     };
 
-    if (params.useWebSearch) {
+    if (useSearch) {
       body.tools = [{ google_search: {} }];
     }
 
@@ -524,7 +883,8 @@ export class GeminiNewsProvider implements NewsAIProvider {
       {
         method: 'POST',
         body: JSON.stringify(body),
-      }
+      },
+      params.modelId
     );
 
     const candidate = data.candidates?.[0];
@@ -534,7 +894,9 @@ export class GeminiNewsProvider implements NewsAIProvider {
       .trim();
 
     if (!rawText) {
-      throw new AIError('UNKNOWN', 'No se recibió respuesta en el chat.');
+      throw new AIError('UNKNOWN', 'No se recibió respuesta en el chat.', {
+        modelId: params.modelId,
+      });
     }
 
     const grounded = buildGroundedSegments(rawText, candidate?.groundingMetadata);
@@ -545,7 +907,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
       groundingMetadata: candidate?.groundingMetadata,
       inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
       outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
-      usedWebSearch: params.useWebSearch,
+      usedWebSearch: useSearch,
     };
   }
 
@@ -560,7 +922,6 @@ export class GeminiNewsProvider implements NewsAIProvider {
       throw new AIError('TTS_UNAVAILABLE', 'No hay texto disponible para convertir a audio.');
     }
 
-    // Try Gemini 3.8 Interactions API first (literal transcript, no spoken style bleed)
     if (ttsModelId.startsWith('gemini-3.8')) {
       try {
         const res = await fetchGeminiJson<InteractionsResponse>(
@@ -579,7 +940,8 @@ export class GeminiNewsProvider implements NewsAIProvider {
                 },
               },
             }),
-          }
+          },
+          ttsModelId
         );
 
         let b64: string | undefined;
@@ -622,11 +984,9 @@ export class GeminiNewsProvider implements NewsAIProvider {
         if (err instanceof AIError && (err.code === 'INVALID_KEY' || err.code === 'QUOTA_EXCEEDED')) {
           throw err;
         }
-        // Otherwise fall back cleanly to generateContent audio endpoint
       }
     }
 
-    // Fallback to generateContent with AUDIO responseModalities
     const data = await fetchGeminiJson<GeminiGenerateResponse>(
       `${GEMINI_BASE}/models/${encodeURIComponent(ttsModelId)}:generateContent`,
       apiKey,
@@ -645,7 +1005,8 @@ export class GeminiNewsProvider implements NewsAIProvider {
             },
           },
         }),
-      }
+      },
+      ttsModelId
     );
 
     const parts = data.candidates?.[0]?.content?.parts ?? [];
@@ -655,6 +1016,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
         'TTS_UNAVAILABLE',
         'No se pudo generar la nota de voz HD con tu clave actual. Usa la voz instantánea del celular.',
         {
+          modelId: ttsModelId,
           recoverableHint:
             'El modo "Voz celular" funciona siempre sin conexión ni cuota adicional.',
         }

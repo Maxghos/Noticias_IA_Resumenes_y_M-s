@@ -6,7 +6,7 @@ interface ArticleCoverProps {
   publisher: string;
   category: TopicCategory;
   imageUrl?: string;
-  variant?: 'card' | 'hero' | 'thumb';
+  variant?: 'card' | 'hero';
 }
 
 function getPublisherMonogram(publisher: string): string {
@@ -34,11 +34,9 @@ export function ArticleCover({
   }, [imageUrl]);
 
   const showImage = Boolean(imageUrl && !imgFailed);
-  const variantClass =
-    variant === 'hero' ? 'is-hero' : variant === 'thumb' ? 'is-thumb' : '';
 
   return (
-    <div className={`article-cover ${variantClass}`}>
+    <div className={`article-cover ${variant === 'hero' ? 'is-hero' : ''}`}>
       {showImage ? (
         <>
           <img
@@ -49,22 +47,14 @@ export function ArticleCover({
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
           />
-          {variant === 'hero' && (
-            <div className="article-cover-scrim" aria-hidden="true" />
-          )}
+          <div className="article-cover-scrim" aria-hidden="true" />
         </>
       ) : (
-        <div
-          className={`article-cover-fallback cat-${category} ${
-            variant === 'thumb' ? 'is-compact' : ''
-          }`}
-        >
+        <div className={`article-cover-fallback cat-${category}`}>
           <div className="article-cover-monogram" aria-hidden="true">
             {getPublisherMonogram(publisher)}
           </div>
-          {variant !== 'thumb' && (
-            <span className="article-cover-publisher-fallback">{publisher}</span>
-          )}
+          <span className="article-cover-publisher-fallback">{publisher}</span>
         </div>
       )}
     </div>

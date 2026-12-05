@@ -15,7 +15,6 @@ interface TopicModalProps {
     tint: TopicTint;
     pinned: boolean;
   }) => Promise<void>;
-  onDelete?: (topicId: string) => Promise<void>;
 }
 
 const CATEGORIES: TopicCategory[] = [
@@ -41,7 +40,6 @@ export function TopicModal({
   initialTopic,
   onClose,
   onSave,
-  onDelete,
 }: TopicModalProps) {
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
@@ -84,17 +82,6 @@ export function TopicModal({
         tint,
         pinned,
       });
-      onClose();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!initialTopic || !onDelete || saving) return;
-    setSaving(true);
-    try {
-      await onDelete(initialTopic.id);
       onClose();
     } finally {
       setSaving(false);
@@ -195,9 +182,9 @@ export function TopicModal({
 
         <div className="toggle-row" style={{ borderBottom: 'none', paddingTop: 4 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Fijar arriba en Noticias</div>
+            <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Fijar arriba en Inicio</div>
             <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)' }}>
-              Aparece en la barra rápida de filtros
+              Aparece siempre al alcance del pulgar
             </div>
           </div>
           <button
@@ -212,29 +199,14 @@ export function TopicModal({
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
-          {initialTopic && onDelete && (
-            <button
-              id="topic-delete-btn"
-              type="button"
-              className="btn btn-danger-soft"
-              style={{ flexShrink: 0 }}
-              disabled={saving}
-              onClick={handleDelete}
-            >
-              Eliminar
-            </button>
-          )}
-          <button
-            id="topic-save-btn"
-            type="submit"
-            className="btn btn-primary"
-            style={{ flex: 1 }}
-            disabled={saving || !title.trim()}
-          >
-            {saving ? 'Guardando...' : initialTopic ? 'Guardar cambios' : 'Agregar tema'}
-          </button>
-        </div>
+        <button
+          id="topic-save-btn"
+          type="submit"
+          className="btn btn-primary"
+          disabled={saving || !title.trim()}
+        >
+          {saving ? 'Guardando...' : initialTopic ? 'Guardar cambios' : 'Agregar tema'}
+        </button>
       </form>
     </div>
   );

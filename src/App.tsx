@@ -3,11 +3,7 @@ import { ApiKeyModal } from './components/ApiKeyModal';
 import { BottomNav } from './components/BottomNav';
 import { MiniPlayer } from './components/MiniPlayer';
 import { TopicModal } from './components/TopicModal';
-import {
-  CUSTOM_ANGLE_MAX_WORDS,
-  clampToMaxWords,
-  getAngleById,
-} from './data/angles';
+import { getAngleById } from './data/angles';
 import { rollRandomQuestion } from './data/randomizer';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { usePwaInstall } from './hooks/usePwaInstall';
@@ -27,7 +23,6 @@ import {
 import {
   clearAudioCache,
   deleteBriefing,
-  deleteTopic,
   exportBackupJson,
   getAllBriefings,
   getAllTopics,
@@ -126,7 +121,6 @@ export function App() {
   const [currentRandomQuestion, setCurrentRandomQuestion] = useState<string>(() =>
     rollRandomQuestion('general')
   );
-  const [customAngleText, setCustomAngleText] = useState<string>('');
   const [highlightedSourceIndex, setHighlightedSourceIndex] = useState<number | null>(
     null
   );
@@ -150,13 +144,6 @@ export function App() {
   // Apply theme & audio defaults
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute(
-        'content',
-        settings.theme === 'dark' ? '#121215' : '#FAF8F5'
-      );
-    }
   }, [settings.theme]);
 
   useEffect(() => {
@@ -330,11 +317,6 @@ export function App() {
     setSelectedAngleId(existing?.angleId ?? 'tldr');
     setSelectedLength(existing?.length ?? settings.defaultLength);
     setCurrentRandomQuestion(rollRandomQuestion(article.category));
-    setCustomAngleText(
-      existing?.angleId === 'custom' && existing.customPrompt
-        ? clampToMaxWords(existing.customPrompt, CUSTOM_ANGLE_MAX_WORDS)
-        : ''
-    );
     setHighlightedSourceIndex(null);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -460,24 +442,6 @@ export function App() {
       return;
     }
 
-    const trimmedCustom = clampToMaxWords(
-      customAngleText,
-      CUSTOM_ANGLE_MAX_WORDS
-    ).trim();
-    if (selectedAngleId === 'custom' && !trimmedCustom) {
-      setGenerationError(
-        'Escribe un tópico breve (máx. 10 palabras) o toca Idea para generar uno.'
-      );
-      return;
-    }
-
-    const effectiveCustomPrompt =
-      selectedAngleId === 'random'
-        ? currentRandomQuestion
-        : selectedAngleId === 'custom'
-          ? trimmedCustom
-          : undefined;
-
     setIsGenerating(true);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -491,7 +455,8 @@ export function App() {
         length: selectedLength,
         useWebSearch: settings.useWebSearch,
         searchMode: settings.searchMode,
-        customQuestion: effectiveCustomPrompt,
+        customQuestion:
+          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
       });
 
       const fallbackSource = articleToVerifiedSource(selectedArticle, 1);
@@ -526,11 +491,9 @@ export function App() {
         topicId: `article-${selectedArticle.id}`,
         topicTitle: selectedArticle.publisher,
         angleId: selectedAngleId,
-        angleLabel:
-          selectedAngleId === 'custom' && trimmedCustom
-            ? trimmedCustom
-            : angleDef.label,
-        customPrompt: effectiveCustomPrompt,
+        angleLabel: angleDef.label,
+        customPrompt:
+          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
         length: selectedLength,
         headline: res.headline,
         rawText: res.rawText,
@@ -694,11 +657,6 @@ export function App() {
     setSelectedBriefingId(briefing.id);
     setSelectedAngleId(briefing.angleId);
     setSelectedLength(briefing.length);
-    setCustomAngleText(
-      briefing.angleId === 'custom' && briefing.customPrompt
-        ? clampToMaxWords(briefing.customPrompt, CUSTOM_ANGLE_MAX_WORDS)
-        : ''
-    );
     setHighlightedSourceIndex(null);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -765,15 +723,6 @@ export function App() {
     });
   };
 
-  const handleDeleteTopic = async (topicId: string) => {
-    await deleteTopic(topicId);
-    setTopics((prev) => prev.filter((t) => t.id !== topicId));
-    if (activeTopicFilterId === topicId) {
-      setActiveTopicFilterId(null);
-      void loadLiveFeed({ sectionId: activeSectionId });
-    }
-  };
-
   const handleExportBackup = async () => {
     const json = await exportBackupJson();
     const blob = new Blob([json], { type: 'application/json' });
@@ -798,30 +747,20 @@ export function App() {
 
   const handleSelectCitation = (citationIndex: number) => {
     setHighlightedSourceIndex(citationIndex);
+    const el = document.getElementById(`source-card-${citationIndex}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const hasApiKey = Boolean(settings.apiKey.trim());
   const showingArticleDetail = activeTab === 'home' && selectedArticle !== null;
-  const activeArticleAudioId = activeArticleBriefing?.id ?? '';
-  const activeDirectAudioId = selectedArticle ? `direct-${selectedArticle.id}` : '';
-  const showMiniPlayerDock =
-    Boolean(player.briefingId) &&
-    (!showingArticleDetail ||
-      (player.briefingId !== activeArticleAudioId &&
-        player.briefingId !== activeDirectAudioId));
 
   return (
     <div className="app-outer">
-      <div
-        className={`app-shell ${showingArticleDetail ? 'is-immersive' : ''} ${
-          showMiniPlayerDock ? 'has-miniplayer' : ''
-        }`}
-      >
+      <div className={`app-shell ${player.briefingId ? 'has-miniplayer' : ''}`}>
         {!ready ? (
           <div className="page-content">
-            <div className="skeleton" style={{ height: 42, borderRadius: 12 }} />
-            <div className="skeleton" style={{ height: 220, borderRadius: 18 }} />
-            <div className="skeleton" style={{ height: 92, borderRadius: 14 }} />
+            <div className="skeleton" style={{ height: 140, borderRadius: 24 }} />
+            <div className="skeleton" style={{ height: 220, borderRadius: 22 }} />
           </div>
         ) : showingArticleDetail && selectedArticle ? (
           <ArticleDetailView
@@ -831,7 +770,6 @@ export function App() {
             selectedAngleId={selectedAngleId}
             selectedLength={selectedLength}
             currentRandomQuestion={currentRandomQuestion}
-            customAngleText={customAngleText}
             highlightedSourceIndex={highlightedSourceIndex}
             hasApiKey={hasApiKey}
             defaultSpeechRate={settings.speechRate}
@@ -845,17 +783,6 @@ export function App() {
             onSelectAngle={handleSelectAngle}
             onSelectLength={setSelectedLength}
             onRollRandomQuestion={handleRollRandomQuestion}
-            onChangeCustomAngle={(val) =>
-              setCustomAngleText(clampToMaxWords(val, CUSTOM_ANGLE_MAX_WORDS))
-            }
-            onUseRandomInCustom={() => {
-              const rolled = rollRandomQuestion(
-                selectedArticle.category,
-                customAngleText ? [customAngleText] : []
-              );
-              setCustomAngleText(clampToMaxWords(rolled, CUSTOM_ANGLE_MAX_WORDS));
-              setSelectedAngleId('custom');
-            }}
             onGenerateBriefing={handleGenerateBriefing}
             onPlayDirectArticle={(directB) => handlePlayNative(directB, 0)}
             onPlayNative={(targetB) => handlePlayNative(targetB, 0)}
@@ -882,12 +809,6 @@ export function App() {
             feedFromCache={feedFromCache}
             briefingsByArticleId={briefingsByArticleId}
             hasApiKey={hasApiKey}
-            theme={settings.theme}
-            onToggleTheme={() =>
-              updateSettings({
-                theme: settings.theme === 'dark' ? 'light' : 'dark',
-              })
-            }
             onSelectSection={handleSelectSection}
             onSelectTopicFilter={handleSelectTopicFilter}
             onSearchChange={setFeedSearchQuery}
@@ -929,28 +850,22 @@ export function App() {
           />
         )}
 
-        {(!showingArticleDetail || showMiniPlayerDock) && (
-          <div className="floating-dock">
-            {showMiniPlayerDock && (
-              <MiniPlayer
-                player={player}
-                onOpenBriefing={handleOpenBriefingFromMiniPlayer}
-              />
-            )}
+        <div className="floating-dock">
+          <MiniPlayer
+            player={player}
+            onOpenBriefing={handleOpenBriefingFromMiniPlayer}
+          />
 
-            {!showingArticleDetail && (
-              <BottomNav
-                activeTab={activeTab}
-                onSelectTab={(tab) => {
-                  if (tab === 'home') {
-                    setSelectedArticle(null);
-                  }
-                  setActiveTab(tab);
-                }}
-              />
-            )}
-          </div>
-        )}
+          <BottomNav
+            activeTab={activeTab}
+            onSelectTab={(tab) => {
+              if (tab === 'home') {
+                setSelectedArticle(null);
+              }
+              setActiveTab(tab);
+            }}
+          />
+        </div>
 
         <TopicModal
           isOpen={topicModalOpen}
@@ -960,7 +875,6 @@ export function App() {
             setEditingTopic(null);
           }}
           onSave={handleSaveTopic}
-          onDelete={handleDeleteTopic}
         />
 
         <ApiKeyModal

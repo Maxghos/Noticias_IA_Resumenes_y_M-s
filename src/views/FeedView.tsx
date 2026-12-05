@@ -1,14 +1,13 @@
-import { useState } from 'react';
 import {
+  ArrowUpRight,
   CheckCircle2,
   KeyRound,
-  Moon,
   Pencil,
   Plus,
   Radio,
   RefreshCw,
   Search,
-  Sun,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { ArticleCover } from '../components/ArticleCover';
@@ -27,8 +26,6 @@ interface FeedViewProps {
   feedFromCache: boolean;
   briefingsByArticleId: Record<string, Briefing>;
   hasApiKey: boolean;
-  theme: 'light' | 'dark';
-  onToggleTheme: () => void;
   onSelectSection: (sectionId: FeedSectionId) => void;
   onSelectTopicFilter: (topic: Topic) => void;
   onSearchChange: (q: string) => void;
@@ -50,6 +47,12 @@ function formatArticlePublished(isoDate: string): string {
   return formatShortDate(isoDate) || 'Reciente';
 }
 
+function getOriginLabel(origin: NewsArticle['feedOrigin']): string {
+  if (origin === 'rss') return 'RSS en vivo';
+  if (origin === 'gdelt') return 'GDELT';
+  return 'HN';
+}
+
 export function FeedView({
   topics,
   articles,
@@ -61,8 +64,6 @@ export function FeedView({
   feedFromCache,
   briefingsByArticleId,
   hasApiKey,
-  theme,
-  onToggleTheme,
   onSelectSection,
   onSelectTopicFilter,
   onSearchChange,
@@ -73,120 +74,62 @@ export function FeedView({
   onEditTopic,
   onOpenApiKeyModal,
 }: FeedViewProps) {
-  const [searchOpen, setSearchOpen] = useState(() => Boolean(searchQuery.trim()));
   const pinnedTopics = topics.filter((t) => t.pinned);
   const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
 
   const activeFeedLabel = searchQuery.trim()
-    ? `Resultados: "${searchQuery.trim()}"`
+    ? `Resultados para "${searchQuery.trim()}"`
     : activeTopic
-      ? activeTopic.title
+      ? `Tema seguido: ${activeTopic.title}`
       : (FEED_SECTIONS.find((s) => s.id === activeSectionId)?.label ?? 'Portada');
 
-  const todayLabel = formatShortDate(new Date().toISOString()) || 'Hoy';
-  const leadArticle = articles[0] ?? null;
-  const secondaryArticles = articles.slice(1);
-
-  const showSearchDrawer = searchOpen || Boolean(searchQuery.trim());
-
   return (
-    <div className="page-content editorial-feed-page">
-      <header className="editorial-topbar">
-        <div className="masthead-block">
-          <span className="editorial-eyebrow">{todayLabel} · Edición en vivo</span>
-          <h1 className="masthead-title">QuickNewsNow</h1>
-        </div>
-
-        <div className="topbar-actions">
-          <button
-            id="toggle-feed-search-btn"
-            type="button"
-            className={`topbar-icon-btn ${showSearchDrawer ? 'is-active' : ''}`}
-            onClick={() => {
-              if (showSearchDrawer && searchQuery.trim()) {
-                onSearchChange('');
-                onSearchSubmit('');
-                setSearchOpen(false);
-              } else {
-                setSearchOpen((open) => !open);
-              }
-            }}
-            aria-label={showSearchDrawer ? 'Cerrar búsqueda' : 'Buscar noticias'}
-            aria-expanded={showSearchDrawer}
-          >
-            {showSearchDrawer ? <X size={17} /> : <Search size={17} />}
-          </button>
-
-          <button
-            id="refresh-feed-btn"
-            type="button"
-            className="topbar-icon-btn"
-            onClick={onRefreshFeed}
-            disabled={isLoadingFeed}
-            aria-label="Actualizar noticias en vivo"
-            title="Actualizar feed (0 tokens)"
-          >
-            <RefreshCw size={17} className={isLoadingFeed ? 'spin' : ''} />
-          </button>
-
-          <button
-            id="quick-theme-toggle-btn"
-            type="button"
-            className="topbar-icon-btn"
-            onClick={onToggleTheme}
-            aria-label={
-              theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'
-            }
-            title={theme === 'dark' ? 'Modo papel claro' : 'Modo oscuro'}
-          >
-            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-          </button>
+    <div className="page-content">
+      <section className="discover-hero" aria-label="Explorar noticias en vivo">
+        <div className="discover-hero-top">
+          <div className="discover-brand-row">
+            <div className="discover-brand-mark" aria-hidden="true">
+              <Radio size={20} />
+            </div>
+            <div>
+              <h1 className="discover-title">QuickNewsNow</h1>
+              <p className="discover-sub">En vivo · 0 tok al navegar</p>
+            </div>
+          </div>
 
           <button
             id="feed-apikey-pill-btn"
             type="button"
-            className="topbar-icon-btn"
+            className={`discover-key-pill ${hasApiKey ? 'is-connected' : ''}`}
             onClick={onOpenApiKeyModal}
-            aria-label={
-              hasApiKey
-                ? 'API Key de Gemini conectada'
-                : 'Conectar API Key gratuita de Gemini'
-            }
-            title={hasApiKey ? 'IA conectada' : 'Conectar Gemini gratis'}
           >
-            <KeyRound size={17} />
-            <span
-              className={`key-status-dot ${hasApiKey ? 'is-connected' : 'is-missing'}`}
-              aria-hidden="true"
-            />
+            <KeyRound size={13} />
+            <span>{hasApiKey ? 'IA lista' : 'Conectar IA'}</span>
           </button>
         </div>
-      </header>
 
-      {showSearchDrawer && (
         <form
-          className="editorial-search-drawer"
+          className="discover-search-row"
           onSubmit={(e) => {
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
         >
-          <div className="editorial-search-wrap">
-            <Search size={15} className="editorial-search-icon" />
+          <div className="discover-search-wrap">
+            <Search size={16} className="discover-search-icon" />
             <input
               id="feed-search-input"
               type="search"
-              className="editorial-search-input"
-              placeholder="Buscar noticia, empresa o personaje..."
+              className="discover-search-input"
+              placeholder="Buscar noticia, empresa o persona..."
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              autoFocus
             />
             {searchQuery.trim() && (
               <button
                 id="feed-search-clear-btn"
                 type="button"
-                className="editorial-search-clear"
+                className="discover-search-clear"
                 onClick={() => {
                   onSearchChange('');
                   onSearchSubmit('');
@@ -197,83 +140,100 @@ export function FeedView({
               </button>
             )}
           </div>
+
+          <button
+            id="refresh-feed-btn"
+            type="button"
+            className="discover-refresh-btn"
+            onClick={onRefreshFeed}
+            disabled={isLoadingFeed}
+            aria-label="Actualizar noticias en vivo"
+            title="Actualizar noticias actuales (0 tokens)"
+          >
+            <RefreshCw size={17} className={isLoadingFeed ? 'spin' : ''} />
+          </button>
         </form>
-      )}
+      </section>
 
-      <div
-        className="unified-filter-row"
-        role="tablist"
-        aria-label="Secciones y temas seguidos"
-      >
-        {FEED_SECTIONS.map((sec) => {
-          const isSelected =
-            !activeTopicId && !searchQuery.trim() && activeSectionId === sec.id;
-          return (
+      <div className="filter-strip">
+        <div className="chip-scroll" role="tablist" aria-label="Secciones de noticias">
+          {FEED_SECTIONS.map((sec) => {
+            const isSelected =
+              !activeTopicId && !searchQuery.trim() && activeSectionId === sec.id;
+            return (
+              <button
+                key={sec.id}
+                id={`feed-section-${sec.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                className={`chip-btn ${isSelected ? 'is-dark-active' : ''}`}
+                onClick={() => onSelectSection(sec.id)}
+              >
+                <span>{sec.emoji}</span>
+                <span>{sec.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="filter-label-row">
+          <span className="section-meta" style={{ fontWeight: 700 }}>
+            Filtros rápidos · Temas seguidos
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {activeTopic && (
+              <button
+                id="edit-active-topic-btn"
+                type="button"
+                className="chip-btn"
+                style={{ minHeight: 28, padding: '2px 10px', fontSize: '0.74rem' }}
+                onClick={() => onEditTopic(activeTopic)}
+              >
+                <Pencil size={12} />
+                <span>Editar tema</span>
+              </button>
+            )}
             <button
-              key={sec.id}
-              id={`feed-section-${sec.id}`}
+              id="add-topic-btn"
               type="button"
-              role="tab"
-              aria-selected={isSelected}
-              className={`filter-pill ${isSelected ? 'is-active' : ''}`}
-              onClick={() => onSelectSection(sec.id)}
+              className="chip-btn is-accent-soft"
+              style={{ minHeight: 28, padding: '2px 10px', fontSize: '0.74rem' }}
+              onClick={onAddTopic}
             >
-              {sec.label}
+              <Plus size={13} />
+              <span>Seguir tema</span>
             </button>
-          );
-        })}
+          </div>
+        </div>
 
-        {pinnedTopics.length > 0 && (
-          <span className="filter-divider" aria-hidden="true" />
-        )}
-
-        {pinnedTopics.map((topic) => {
-          const isSelected = activeTopicId === topic.id;
-          return (
-            <button
-              key={topic.id}
-              id={`topic-filter-${topic.id}`}
-              type="button"
-              className={`filter-pill is-topic ${isSelected ? 'is-topic-active' : ''}`}
-              onClick={() => onSelectTopicFilter(topic)}
-            >
-              {topic.title}
-            </button>
-          );
-        })}
-
-        <button
-          id="add-topic-btn"
-          type="button"
-          className="filter-pill is-add"
-          onClick={onAddTopic}
-        >
-          <Plus size={13} />
-          <span>Tema</span>
-        </button>
+        <div className="chip-scroll" aria-label="Temas fijados">
+          {pinnedTopics.map((topic) => {
+            const isSelected = activeTopicId === topic.id;
+            return (
+              <button
+                key={topic.id}
+                id={`topic-filter-${topic.id}`}
+                type="button"
+                className={`chip-btn ${isSelected ? 'is-active' : ''}`}
+                onClick={() => onSelectTopicFilter(topic)}
+              >
+                <span>{topic.title}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="feed-context-bar">
-        <span className="feed-context-text">
-          <strong>{activeFeedLabel}</strong> ·{' '}
-          {isLoadingFeed
-            ? 'Actualizando...'
-            : `${articles.length} ${articles.length === 1 ? 'noticia' : 'noticias'}${
-                feedFromCache ? ' · caché' : ''
-              }`}
-        </span>
-
-        {activeTopic && (
-          <button
-            id="edit-active-topic-btn"
-            type="button"
-            className="editorial-inline-btn"
-            onClick={() => onEditTopic(activeTopic)}
-          >
-            <Pencil size={12} />
-            <span>Editar tema</span>
-          </button>
-        )}
+      <div className="section-header">
+        <div>
+          <h2 className="section-title">{activeFeedLabel}</h2>
+          <span className="section-meta">
+            {isLoadingFeed
+              ? 'Consultando medios actuales...'
+              : `${articles.length} noticias actuales${feedFromCache ? ' · caché local' : ''}`}
+          </span>
+        </div>
       </div>
 
       {feedError && (
@@ -286,42 +246,33 @@ export function FeedView({
               style={{ minHeight: 32, padding: '4px 12px', fontSize: '0.78rem' }}
               onClick={onRefreshFeed}
             >
-              Reintentar
+              Reintentar actualización
             </button>
           </div>
         </div>
       )}
 
       {isLoadingFeed && articles.length === 0 ? (
-        <div aria-busy="true" aria-label="Cargando noticias">
-          <div style={{ marginBottom: 18 }}>
-            <div
-              className="skeleton"
-              style={{ width: '100%', aspectRatio: '16/9', borderRadius: 16, marginBottom: 12 }}
-            />
-            <div className="skeleton" style={{ width: '36%', height: 12, marginBottom: 8 }} />
-            <div className="skeleton" style={{ width: '92%', height: 22, marginBottom: 6 }} />
-            <div className="skeleton" style={{ width: '74%', height: 15 }} />
-          </div>
-          {[0, 1, 2].map((idx) => (
-            <div key={idx} className="article-row-item" style={{ cursor: 'default' }}>
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="skeleton" style={{ width: '38%', height: 11 }} />
-                <div className="skeleton" style={{ width: '95%', height: 17 }} />
-                <div className="skeleton" style={{ width: '68%', height: 15 }} />
-              </div>
+        <div className="article-feed-list" aria-busy="true" aria-label="Cargando noticias">
+          {[0, 1, 2].map((skeletonIdx) => (
+            <div key={skeletonIdx} className="article-card" style={{ padding: 14 }}>
               <div
                 className="skeleton"
-                style={{ width: 88, height: 88, borderRadius: 14, flexShrink: 0 }}
+                style={{ width: '100%', height: 155, borderRadius: 14, marginBottom: 12 }}
               />
+              <div
+                className="skeleton"
+                style={{ width: '88%', height: 18, marginBottom: 8 }}
+              />
+              <div className="skeleton" style={{ width: '64%', height: 14 }} />
             </div>
           ))}
         </div>
       ) : articles.length === 0 ? (
         <div className="card empty-state">
-          <Radio size={24} color="var(--ink-muted)" />
+          <Radio size={26} color="var(--ink-muted)" />
           <p className="hero-copy">
-            No encontramos titulares recientes para esta búsqueda o filtro.
+            No encontramos titulares recientes para esta búsqueda o tema.
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button
@@ -330,7 +281,7 @@ export function FeedView({
               style={{ minHeight: 38, fontSize: '0.82rem' }}
               onClick={() => onSelectSection('portada')}
             >
-              Volver a Portada
+              Ver portada actual
             </button>
             <button
               type="button"
@@ -343,92 +294,61 @@ export function FeedView({
           </div>
         </div>
       ) : (
-        <div className="editorial-feed-list">
-          {leadArticle && (
-            <article className="lead-article-wrap">
-              <button
-                id="article-card-0"
-                type="button"
-                className="lead-article-card"
-                onClick={() => onOpenArticle(leadArticle)}
-              >
-                <div className="lead-media-frame">
-                  <ArticleCover
-                    title={leadArticle.title}
-                    publisher={leadArticle.publisher}
-                    category={leadArticle.category}
-                    imageUrl={leadArticle.imageUrl}
-                    variant="card"
-                  />
-                </div>
+        <div className="article-feed-list">
+          {articles.map((article, idx) => {
+            const savedBriefing = briefingsByArticleId[article.id];
+            const showExcerpt =
+              article.excerpt &&
+              article.excerpt.trim().toLowerCase() !== article.title.trim().toLowerCase();
 
-                <div className="lead-meta-row">
-                  <span className="editorial-eyebrow">
-                    {leadArticle.publisher} ·{' '}
-                    {formatArticlePublished(leadArticle.publishedAt)}
-                  </span>
-                  {briefingsByArticleId[leadArticle.id] && (
-                    <span className="saved-dot-tag">
-                      <CheckCircle2 size={11} />
-                      <span>Resumen IA</span>
+            return (
+              <article key={article.id} className="article-card">
+                <button
+                  id={`article-card-${idx}`}
+                  type="button"
+                  className="article-card-trigger"
+                  onClick={() => onOpenArticle(article)}
+                >
+                  <div className="article-card-media-wrap">
+                    <ArticleCover
+                      title={article.title}
+                      publisher={article.publisher}
+                      category={article.category}
+                      imageUrl={article.imageUrl}
+                      variant="card"
+                    />
+                    <span className="article-card-pub-pill">{article.publisher}</span>
+                    <span className="article-card-go-circle" aria-hidden="true">
+                      <ArrowUpRight size={17} />
                     </span>
-                  )}
-                </div>
+                    {savedBriefing && (
+                      <span className="article-card-saved-pill">
+                        <CheckCircle2 size={12} />
+                        <span>Resumen IA guardado</span>
+                      </span>
+                    )}
+                  </div>
 
-                <h2 className="lead-article-title">{leadArticle.title}</h2>
-                {leadArticle.excerpt &&
-                  leadArticle.excerpt.trim().toLowerCase() !==
-                    leadArticle.title.trim().toLowerCase() && (
-                    <p className="lead-article-excerpt">{leadArticle.excerpt}</p>
-                  )}
-              </button>
-            </article>
-          )}
-
-          {secondaryArticles.length > 0 && (
-            <div className="article-rows-group">
-              {secondaryArticles.map((article, idx) => {
-                const cardIndex = idx + 1;
-                const saved = briefingsByArticleId[article.id];
-                return (
-                  <article key={article.id} className="article-row-wrap">
-                    <button
-                      id={`article-card-${cardIndex}`}
-                      type="button"
-                      className="article-row-item"
-                      onClick={() => onOpenArticle(article)}
-                    >
-                      <div className="article-row-content">
-                        <div className="lead-meta-row">
-                          <span className="editorial-eyebrow is-compact">
-                            {article.publisher}
-                          </span>
-                          {saved && (
-                            <span className="saved-dot-tag">
-                              <CheckCircle2 size={10} />
-                              <span>Resumen IA</span>
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="article-row-title">{article.title}</h3>
-                        <span className="article-row-time">
-                          {formatArticlePublished(article.publishedAt)}
-                        </span>
-                      </div>
-
-                      <ArticleCover
-                        title={article.title}
-                        publisher={article.publisher}
-                        category={article.category}
-                        imageUrl={article.imageUrl}
-                        variant="thumb"
-                      />
-                    </button>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+                  <div className="article-card-body">
+                    <h3 className="article-card-title">{article.title}</h3>
+                    {showExcerpt && (
+                      <p className="article-card-excerpt">{article.excerpt}</p>
+                    )}
+                    <div className="article-card-footer">
+                      <span>
+                        {formatArticlePublished(article.publishedAt)} ·{' '}
+                        {getOriginLabel(article.feedOrigin)}
+                      </span>
+                      <span className="article-card-cta">
+                        <Sparkles size={13} />
+                        <span>{savedBriefing ? 'Abrir resumen y audio' : 'Resumir y escuchar'}</span>
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

@@ -20,8 +20,7 @@ export type BriefingAngleId =
   | 'two_sides'
   | 'background'
   | 'mistake'
-  | 'random'
-  | 'custom';
+  | 'random';
 
 export type BriefingLength = 'short' | 'long';
 

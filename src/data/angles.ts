@@ -8,27 +8,6 @@ export interface AngleDefinition {
   promptDirective: string;
 }
 
-export const CUSTOM_ANGLE_MAX_WORDS = 10;
-
-export function countWords(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-  return trimmed.split(/\s+/).filter(Boolean).length;
-}
-
-export function clampToMaxWords(
-  text: string,
-  maxWords = CUSTOM_ANGLE_MAX_WORDS
-): string {
-  const trimmed = text.trim();
-  if (!trimmed) return text;
-  const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length <= maxWords) {
-    return text;
-  }
-  return words.slice(0, maxWords).join(' ');
-}
-
 export const BRIEFING_ANGLES: AngleDefinition[] = [
   {
     id: 'tldr',
@@ -73,31 +52,12 @@ export const BRIEFING_ANGLES: AngleDefinition[] = [
   {
     id: 'random',
     emoji: '🎲',
-    label: 'Aleatorio',
-    shortDesc: 'Tópico aleatorio',
+    label: 'Sorpréndeme',
+    shortDesc: 'Pregunta aleatoria',
     promptDirective:
-      'Responde con precisión y contexto actual la pregunta específica planteada para esta noticia.',
-  },
-  {
-    id: 'custom',
-    emoji: '✨',
-    label: 'Personalizado',
-    shortDesc: 'Tu enfoque breve',
-    promptDirective:
-      'Analiza la noticia enfocándote específicamente en el tópico breve indicado por el usuario.',
+      'Responde con precisión y contexto actual la pregunta específica planteada para este tema.',
   },
 ];
-
-export const SUGGESTED_ANGLE_IDS: BriefingAngleId[] = [
-  'effects',
-  'two_sides',
-  'background',
-  'mistake',
-];
-
-export const SUGGESTED_ANGLES: AngleDefinition[] = SUGGESTED_ANGLE_IDS.map((id) =>
-  getAngleById(id)
-);
 
 export function getAngleById(id: BriefingAngleId): AngleDefinition {
   return BRIEFING_ANGLES.find((a) => a.id === id) ?? BRIEFING_ANGLES[0];

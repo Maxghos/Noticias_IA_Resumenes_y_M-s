@@ -134,7 +134,7 @@ export function AudioPlayerCard({
                 key={i}
                 type="button"
                 className={`wave-bar ${played ? 'is-played' : ''}`}
-                style={{ height: `${Math.round((h / 100) * 24)}px` }}
+                style={{ height: `${Math.round((h / 100) * 32)}px` }}
                 onClick={() => handleScrub(i)}
                 aria-label={`Ir al ${Math.round(barRatio * 100)}%`}
               />
@@ -183,11 +183,11 @@ export function AudioPlayerCard({
           aria-label={isPlaying ? 'Pausar lectura' : 'Escuchar resumen'}
         >
           {isLoadingHd ? (
-            <Loader2 size={22} className="spin" />
+            <Loader2 size={24} />
           ) : isPlaying ? (
-            <Pause size={22} />
+            <Pause size={24} />
           ) : (
-            <Play size={22} style={{ marginLeft: 3 }} />
+            <Play size={24} style={{ marginLeft: 3 }} />
           )}
         </button>
 
@@ -212,8 +212,8 @@ export function AudioPlayerCard({
       ) : (
         <p className="audio-note">
           {activeMode === 'gemini_tts'
-            ? 'Controles activos en pantalla de bloqueo.'
-            : 'Voz nativa del celular (0 tok) · Toca una frase abajo para saltar.'}
+            ? 'Reproducción con controles en pantalla de bloqueo Android.'
+            : 'Voz nativa del teléfono (0 tokens). Toca cualquier frase abajo para saltar.'}
         </p>
       )}
     </section>

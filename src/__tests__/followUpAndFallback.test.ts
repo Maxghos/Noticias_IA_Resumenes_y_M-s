@@ -101,49 +101,6 @@ describe('generateBriefing article grounding, 429 fallback & askFollowUp strict 
     expect(res.headline).toBe('Demanda eléctrica y refrigeración líquida en Nvidia');
   });
 
-  it('embeds concise custom topic into prompt when angleId is custom', async () => {
-    let capturedPrompt = '';
-
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        contents?: Array<{ parts: Array<{ text: string }> }>;
-      };
-      capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? '';
-
-      return new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: 'TITULAR: Efecto en costos para usuarios\nEl anuncio impacta directamente tarifas y consumo eléctrico [1].',
-                  },
-                ],
-              },
-            },
-          ],
-          usageMetadata: { promptTokenCount: 85, candidatesTokenCount: 25 },
-        }),
-        { status: 200 }
-      );
-    });
-
-    vi.stubGlobal('fetch', fetchMock);
-
-    await geminiProvider.generateBriefing({
-      apiKey: 'AIzaSyTestKey123',
-      modelId: 'gemini-3.5-flash-lite',
-      article: SAMPLE_ARTICLE,
-      angleId: 'custom',
-      length: 'short',
-      useWebSearch: false,
-      customQuestion: 'Impacto en usuarios en Chile',
-    });
-
-    expect(capturedPrompt).toContain('Enfoque específico sobre esta noticia: "Impacto en usuarios en Chile".');
-  });
-
   it('recovers automatically on the same model when google_grounding returns 429 and anchors back to article [1]', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {

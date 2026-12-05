@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { BookMarked, Heart, Play, Search, Sparkles, Trash2 } from 'lucide-react';
-import { ArticleCover } from '../components/ArticleCover';
 import type { Briefing } from '../types/models';
 import { formatShortDate } from '../utils/time';
 
@@ -40,11 +39,15 @@ export function LibraryView({
 
   return (
     <div className="page-content">
-      <div className="masthead-block" style={{ marginBottom: 2 }}>
-        <span className="editorial-eyebrow">Archivo offline · 0 tokens</span>
-        <h2 className="masthead-title" style={{ fontSize: '1.45rem' }}>
-          Biblioteca guardada
-        </h2>
+      <div className="section-header">
+        <div>
+          <h2 className="section-title" style={{ fontSize: '1.15rem' }}>
+            Biblioteca offline
+          </h2>
+          <span className="section-meta">
+            Resúmenes guardados localmente (0 tokens al reabrir)
+          </span>
+        </div>
       </div>
 
       <div style={{ position: 'relative' }}>
@@ -58,7 +61,7 @@ export function LibraryView({
           type="search"
           className="text-input"
           style={{ paddingLeft: 38 }}
-          placeholder="Buscar por medio, titular o palabra..."
+          placeholder="Buscar por tema, titular o palabra..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -68,7 +71,7 @@ export function LibraryView({
         <button
           id="library-filter-all"
           type="button"
-          className={`filter-pill ${filter === 'all' ? 'is-active' : ''}`}
+          className={`chip-btn ${filter === 'all' ? 'is-active' : ''}`}
           onClick={() => setFilter('all')}
         >
           Todos ({briefings.length})
@@ -76,7 +79,7 @@ export function LibraryView({
         <button
           id="library-filter-fav"
           type="button"
-          className={`filter-pill ${filter === 'favorites' ? 'is-active' : ''}`}
+          className={`chip-btn ${filter === 'favorites' ? 'is-active' : ''}`}
           onClick={() => setFilter('favorites')}
         >
           <Heart size={13} />
@@ -85,11 +88,11 @@ export function LibraryView({
         <button
           id="library-filter-hd"
           type="button"
-          className={`filter-pill ${filter === 'hd' ? 'is-active' : ''}`}
+          className={`chip-btn ${filter === 'hd' ? 'is-active' : ''}`}
           onClick={() => setFilter('hd')}
         >
           <Sparkles size={13} />
-          <span>Audio HD</span>
+          <span>Con audio HD</span>
         </button>
       </div>
 
@@ -101,51 +104,60 @@ export function LibraryView({
           </p>
         </div>
       ) : (
-        <div className="library-editorial-list">
+        <div className="topic-list">
           {filtered.map((item) => (
-            <article key={item.id} className="library-row-card">
+            <article key={item.id} className="topic-card">
+              <div className="topic-meta-row">
+                <span className="micro-badge">{item.angleLabel}</span>
+                <span className="section-meta">
+                  {formatShortDate(item.createdAt)} ·{' '}
+                  {item.length === 'short' ? 'Corto' : 'Largo'}
+                </span>
+              </div>
+
               <button
                 type="button"
-                className="library-row-main"
+                className="topic-card-main"
                 onClick={() => onOpenBriefing(item)}
               >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="editorial-eyebrow is-compact">
-                    {item.articlePublisher || item.topicTitle} · {item.angleLabel}
+                <div style={{ flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: '0.77rem',
+                      fontWeight: 700,
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    {item.topicTitle}
                   </div>
-                  <h3 className="article-row-title" style={{ marginTop: 4 }}>
+                  <h3 className="topic-title" style={{ marginTop: 3 }}>
                     {item.headline}
                   </h3>
-                  <div className="library-row-submeta">
-                    {formatShortDate(item.createdAt)} ·{' '}
-                    {item.length === 'short' ? 'Corto' : 'Largo'} ·{' '}
-                    {item.sources.length} fuentes ·{' '}
-                    {item.inputTokens + item.outputTokens} tok
-                  </div>
                 </div>
-
-                {item.articleImageUrl && (
-                  <ArticleCover
-                    title={item.headline}
-                    publisher={item.articlePublisher || item.topicTitle}
-                    category="general"
-                    imageUrl={item.articleImageUrl}
-                    variant="thumb"
-                  />
-                )}
               </button>
 
-              <div className="library-row-actions">
-                <button
-                  type="button"
-                  className="chip-btn is-accent-soft"
-                  style={{ minHeight: 34, padding: '4px 12px', fontSize: '0.78rem' }}
-                  onClick={() => onPlayBriefing(item)}
+              <div className="topic-meta-row">
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.73rem',
+                    color: 'var(--ink-muted)',
+                  }}
                 >
-                  <Play size={13} />
-                  <span>Escuchar</span>
-                </button>
+                  {item.sources.length} fuentes ·{' '}
+                  {item.inputTokens + item.outputTokens} tok
+                </span>
+
                 <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="chip-btn is-accent-soft"
+                    style={{ minHeight: 34, padding: '4px 11px' }}
+                    onClick={() => onPlayBriefing(item)}
+                  >
+                    <Play size={13} />
+                    <span>Escuchar</span>
+                  </button>
                   <button
                     type="button"
                     className="icon-btn"
@@ -155,8 +167,8 @@ export function LibraryView({
                   >
                     <Heart
                       size={15}
-                      color={item.favorite ? 'var(--accent-warm)' : 'var(--ink-secondary)'}
-                      fill={item.favorite ? 'var(--accent-warm)' : 'none'}
+                      color={item.favorite ? '#E11D48' : 'var(--ink-secondary)'}
+                      fill={item.favorite ? '#E11D48' : 'none'}
                     />
                   </button>
                   <button

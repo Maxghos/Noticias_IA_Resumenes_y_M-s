@@ -23,6 +23,7 @@ import {
 import {
   clearAudioCache,
   deleteBriefing,
+  deleteTopic,
   exportBackupJson,
   getAllBriefings,
   getAllTopics,
@@ -144,6 +145,13 @@ export function App() {
   // Apply theme & audio defaults
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        'content',
+        settings.theme === 'dark' ? '#121215' : '#FAF8F5'
+      );
+    }
   }, [settings.theme]);
 
   useEffect(() => {
@@ -723,6 +731,15 @@ export function App() {
     });
   };
 
+  const handleDeleteTopic = async (topicId: string) => {
+    await deleteTopic(topicId);
+    setTopics((prev) => prev.filter((t) => t.id !== topicId));
+    if (activeTopicFilterId === topicId) {
+      setActiveTopicFilterId(null);
+      void loadLiveFeed({ sectionId: activeSectionId });
+    }
+  };
+
   const handleExportBackup = async () => {
     const json = await exportBackupJson();
     const blob = new Blob([json], { type: 'application/json' });
@@ -747,20 +764,30 @@ export function App() {
 
   const handleSelectCitation = (citationIndex: number) => {
     setHighlightedSourceIndex(citationIndex);
-    const el = document.getElementById(`source-card-${citationIndex}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const hasApiKey = Boolean(settings.apiKey.trim());
   const showingArticleDetail = activeTab === 'home' && selectedArticle !== null;
+  const activeArticleAudioId = activeArticleBriefing?.id ?? '';
+  const activeDirectAudioId = selectedArticle ? `direct-${selectedArticle.id}` : '';
+  const showMiniPlayerDock =
+    Boolean(player.briefingId) &&
+    (!showingArticleDetail ||
+      (player.briefingId !== activeArticleAudioId &&
+        player.briefingId !== activeDirectAudioId));
 
   return (
     <div className="app-outer">
-      <div className={`app-shell ${player.briefingId ? 'has-miniplayer' : ''}`}>
+      <div
+        className={`app-shell ${showingArticleDetail ? 'is-immersive' : ''} ${
+          showMiniPlayerDock ? 'has-miniplayer' : ''
+        }`}
+      >
         {!ready ? (
           <div className="page-content">
-            <div className="skeleton" style={{ height: 140, borderRadius: 24 }} />
-            <div className="skeleton" style={{ height: 220, borderRadius: 22 }} />
+            <div className="skeleton" style={{ height: 42, borderRadius: 12 }} />
+            <div className="skeleton" style={{ height: 220, borderRadius: 18 }} />
+            <div className="skeleton" style={{ height: 92, borderRadius: 14 }} />
           </div>
         ) : showingArticleDetail && selectedArticle ? (
           <ArticleDetailView
@@ -809,6 +836,12 @@ export function App() {
             feedFromCache={feedFromCache}
             briefingsByArticleId={briefingsByArticleId}
             hasApiKey={hasApiKey}
+            theme={settings.theme}
+            onToggleTheme={() =>
+              updateSettings({
+                theme: settings.theme === 'dark' ? 'light' : 'dark',
+              })
+            }
             onSelectSection={handleSelectSection}
             onSelectTopicFilter={handleSelectTopicFilter}
             onSearchChange={setFeedSearchQuery}
@@ -850,22 +883,28 @@ export function App() {
           />
         )}
 
-        <div className="floating-dock">
-          <MiniPlayer
-            player={player}
-            onOpenBriefing={handleOpenBriefingFromMiniPlayer}
-          />
+        {(!showingArticleDetail || showMiniPlayerDock) && (
+          <div className="floating-dock">
+            {showMiniPlayerDock && (
+              <MiniPlayer
+                player={player}
+                onOpenBriefing={handleOpenBriefingFromMiniPlayer}
+              />
+            )}
 
-          <BottomNav
-            activeTab={activeTab}
-            onSelectTab={(tab) => {
-              if (tab === 'home') {
-                setSelectedArticle(null);
-              }
-              setActiveTab(tab);
-            }}
-          />
-        </div>
+            {!showingArticleDetail && (
+              <BottomNav
+                activeTab={activeTab}
+                onSelectTab={(tab) => {
+                  if (tab === 'home') {
+                    setSelectedArticle(null);
+                  }
+                  setActiveTab(tab);
+                }}
+              />
+            )}
+          </div>
+        )}
 
         <TopicModal
           isOpen={topicModalOpen}
@@ -875,6 +914,7 @@ export function App() {
             setEditingTopic(null);
           }}
           onSave={handleSaveTopic}
+          onDelete={handleDeleteTopic}
         />
 
         <ApiKeyModal

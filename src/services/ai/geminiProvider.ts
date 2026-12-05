@@ -636,8 +636,9 @@ export class GeminiNewsProvider implements NewsAIProvider {
     const maxOutputTokens = isShort ? 560 : 1280;
 
     const focusLine =
-      params.angleId === 'random' && params.customQuestion
-        ? `Pregunta específica sobre esta noticia: "${params.customQuestion}".`
+      (params.angleId === 'random' || params.angleId === 'custom') &&
+      params.customQuestion?.trim()
+        ? `Enfoque específico sobre esta noticia: "${params.customQuestion.trim()}".`
         : `Enfoque (${angle.label}): ${angle.promptDirective}`;
 
     const systemText =

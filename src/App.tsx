@@ -3,7 +3,11 @@ import { ApiKeyModal } from './components/ApiKeyModal';
 import { BottomNav } from './components/BottomNav';
 import { MiniPlayer } from './components/MiniPlayer';
 import { TopicModal } from './components/TopicModal';
-import { getAngleById } from './data/angles';
+import {
+  CUSTOM_ANGLE_MAX_WORDS,
+  clampToMaxWords,
+  getAngleById,
+} from './data/angles';
 import { rollRandomQuestion } from './data/randomizer';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { usePwaInstall } from './hooks/usePwaInstall';
@@ -122,6 +126,7 @@ export function App() {
   const [currentRandomQuestion, setCurrentRandomQuestion] = useState<string>(() =>
     rollRandomQuestion('general')
   );
+  const [customAngleText, setCustomAngleText] = useState<string>('');
   const [highlightedSourceIndex, setHighlightedSourceIndex] = useState<number | null>(
     null
   );
@@ -325,6 +330,11 @@ export function App() {
     setSelectedAngleId(existing?.angleId ?? 'tldr');
     setSelectedLength(existing?.length ?? settings.defaultLength);
     setCurrentRandomQuestion(rollRandomQuestion(article.category));
+    setCustomAngleText(
+      existing?.angleId === 'custom' && existing.customPrompt
+        ? clampToMaxWords(existing.customPrompt, CUSTOM_ANGLE_MAX_WORDS)
+        : ''
+    );
     setHighlightedSourceIndex(null);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -450,6 +460,24 @@ export function App() {
       return;
     }
 
+    const trimmedCustom = clampToMaxWords(
+      customAngleText,
+      CUSTOM_ANGLE_MAX_WORDS
+    ).trim();
+    if (selectedAngleId === 'custom' && !trimmedCustom) {
+      setGenerationError(
+        'Escribe un tópico breve (máx. 10 palabras) o toca Idea para generar uno.'
+      );
+      return;
+    }
+
+    const effectiveCustomPrompt =
+      selectedAngleId === 'random'
+        ? currentRandomQuestion
+        : selectedAngleId === 'custom'
+          ? trimmedCustom
+          : undefined;
+
     setIsGenerating(true);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -463,8 +491,7 @@ export function App() {
         length: selectedLength,
         useWebSearch: settings.useWebSearch,
         searchMode: settings.searchMode,
-        customQuestion:
-          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
+        customQuestion: effectiveCustomPrompt,
       });
 
       const fallbackSource = articleToVerifiedSource(selectedArticle, 1);
@@ -499,9 +526,11 @@ export function App() {
         topicId: `article-${selectedArticle.id}`,
         topicTitle: selectedArticle.publisher,
         angleId: selectedAngleId,
-        angleLabel: angleDef.label,
-        customPrompt:
-          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
+        angleLabel:
+          selectedAngleId === 'custom' && trimmedCustom
+            ? trimmedCustom
+            : angleDef.label,
+        customPrompt: effectiveCustomPrompt,
         length: selectedLength,
         headline: res.headline,
         rawText: res.rawText,
@@ -665,6 +694,11 @@ export function App() {
     setSelectedBriefingId(briefing.id);
     setSelectedAngleId(briefing.angleId);
     setSelectedLength(briefing.length);
+    setCustomAngleText(
+      briefing.angleId === 'custom' && briefing.customPrompt
+        ? clampToMaxWords(briefing.customPrompt, CUSTOM_ANGLE_MAX_WORDS)
+        : ''
+    );
     setHighlightedSourceIndex(null);
     setGenerationError(null);
     setGenerationNotice(null);
@@ -797,6 +831,7 @@ export function App() {
             selectedAngleId={selectedAngleId}
             selectedLength={selectedLength}
             currentRandomQuestion={currentRandomQuestion}
+            customAngleText={customAngleText}
             highlightedSourceIndex={highlightedSourceIndex}
             hasApiKey={hasApiKey}
             defaultSpeechRate={settings.speechRate}
@@ -810,6 +845,17 @@ export function App() {
             onSelectAngle={handleSelectAngle}
             onSelectLength={setSelectedLength}
             onRollRandomQuestion={handleRollRandomQuestion}
+            onChangeCustomAngle={(val) =>
+              setCustomAngleText(clampToMaxWords(val, CUSTOM_ANGLE_MAX_WORDS))
+            }
+            onUseRandomInCustom={() => {
+              const rolled = rollRandomQuestion(
+                selectedArticle.category,
+                customAngleText ? [customAngleText] : []
+              );
+              setCustomAngleText(clampToMaxWords(rolled, CUSTOM_ANGLE_MAX_WORDS));
+              setSelectedAngleId('custom');
+            }}
             onGenerateBriefing={handleGenerateBriefing}
             onPlayDirectArticle={(directB) => handlePlayNative(directB, 0)}
             onPlayNative={(targetB) => handlePlayNative(targetB, 0)}

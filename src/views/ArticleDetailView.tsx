@@ -7,6 +7,8 @@ import {
   ExternalLink,
   Heart,
   Loader2,
+  Pencil,
+  Plus,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -16,7 +18,12 @@ import { AudioPlayerCard } from '../components/AudioPlayerCard';
 import { FollowUpChat } from '../components/FollowUpChat';
 import { LiveTranscript } from '../components/LiveTranscript';
 import { SourcesPanel } from '../components/SourcesPanel';
-import { BRIEFING_ANGLES } from '../data/angles';
+import {
+  CUSTOM_ANGLE_MAX_WORDS,
+  SUGGESTED_ANGLES,
+  countWords,
+  getAngleById,
+} from '../data/angles';
 import type { AudioPlayerState } from '../services/audio/audioController';
 import { buildSegmentsWithPrebuiltSources } from '../services/citations';
 import { articleToVerifiedSource } from '../services/liveFeedService';
@@ -38,6 +45,7 @@ interface ArticleDetailViewProps {
   selectedAngleId: BriefingAngleId;
   selectedLength: BriefingLength;
   currentRandomQuestion: string;
+  customAngleText: string;
   highlightedSourceIndex: number | null;
   hasApiKey: boolean;
   defaultSpeechRate: number;
@@ -51,6 +59,8 @@ interface ArticleDetailViewProps {
   onSelectAngle: (angleId: BriefingAngleId) => void;
   onSelectLength: (length: BriefingLength) => void;
   onRollRandomQuestion: () => void;
+  onChangeCustomAngle: (value: string) => void;
+  onUseRandomInCustom: () => void;
   onGenerateBriefing: () => void;
   onPlayDirectArticle: (directBriefing: Briefing) => void;
   onPlayNative: (targetBriefing: Briefing) => void;
@@ -70,6 +80,7 @@ export function ArticleDetailView({
   selectedAngleId,
   selectedLength,
   currentRandomQuestion,
+  customAngleText,
   highlightedSourceIndex,
   hasApiKey,
   defaultSpeechRate,
@@ -83,6 +94,8 @@ export function ArticleDetailView({
   onSelectAngle,
   onSelectLength,
   onRollRandomQuestion,
+  onChangeCustomAngle,
+  onUseRandomInCustom,
   onGenerateBriefing,
   onPlayDirectArticle,
   onPlayNative,
@@ -353,8 +366,9 @@ export function ArticleDetailView({
                   </div>
                 </div>
 
-                <div className="chip-scroll" role="tablist" aria-label="Ángulos rápidos">
-                  {BRIEFING_ANGLES.map((angle) => {
+                <div className="angle-primary-row" role="tablist" aria-label="Enfoque principal">
+                  {(['tldr', 'random'] as const).map((coreId) => {
+                    const angle = getAngleById(coreId);
                     const isSelected = selectedAngleId === angle.id;
                     return (
                       <button
@@ -371,7 +385,97 @@ export function ArticleDetailView({
                       </button>
                     );
                   })}
+
+                  <button
+                    id="angle-chip-custom"
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedAngleId === 'custom'}
+                    className={`chip-btn is-custom-trigger ${
+                      selectedAngleId === 'custom' ? 'is-active' : ''
+                    }`}
+                    onClick={() => onSelectAngle('custom')}
+                  >
+                    <Plus size={14} />
+                    <span>
+                      {selectedAngleId === 'custom' && customAngleText.trim()
+                        ? 'Tu tópico'
+                        : 'Personalizado'}
+                    </span>
+                  </button>
                 </div>
+
+                <div className="angle-suggestions-block">
+                  <span className="angle-suggestions-label">Sugerencias</span>
+                  <div className="chip-scroll" role="tablist" aria-label="Sugerencias rápidas">
+                    {SUGGESTED_ANGLES.map((angle) => {
+                      const isSelected = selectedAngleId === angle.id;
+                      return (
+                        <button
+                          key={angle.id}
+                          id={`angle-chip-${angle.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          className={`chip-btn is-suggestion ${
+                            isSelected ? 'is-active' : ''
+                          }`}
+                          onClick={() => onSelectAngle(angle.id)}
+                        >
+                          <span>{angle.emoji}</span>
+                          <span>{angle.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {selectedAngleId === 'custom' && (
+                  <div className="custom-angle-card">
+                    <div className="section-header" style={{ gap: 8 }}>
+                      <span
+                        className="section-meta"
+                        style={{ color: 'var(--ink-primary)', fontWeight: 700 }}
+                      >
+                        Tópico breve (máx. {CUSTOM_ANGLE_MAX_WORDS} palabras)
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span
+                          id="custom-word-count"
+                          className={`word-count-badge ${
+                            countWords(customAngleText) >= CUSTOM_ANGLE_MAX_WORDS
+                              ? 'is-full'
+                              : ''
+                          }`}
+                        >
+                          {countWords(customAngleText)}/{CUSTOM_ANGLE_MAX_WORDS}
+                        </span>
+                        <button
+                          id="custom-roll-btn"
+                          type="button"
+                          className="chip-btn"
+                          style={{ minHeight: 28, padding: '2px 9px', fontSize: '0.74rem' }}
+                          onClick={onUseRandomInCustom}
+                          title="Generar idea breve al azar (0 tokens)"
+                        >
+                          <Dices size={12} />
+                          <span>Idea</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      id="custom-angle-input"
+                      type="text"
+                      className="text-input text-input-rect"
+                      style={{ minHeight: 40, fontSize: '0.88rem' }}
+                      placeholder="Ej. Impacto en precios o competencia..."
+                      value={customAngleText}
+                      onChange={(e) => onChangeCustomAngle(e.target.value)}
+                      autoFocus
+                    />
+                  </div>
+                )}
 
                 {selectedAngleId === 'random' && (
                   <div className="randomizer-card">
@@ -380,18 +484,34 @@ export function ArticleDetailView({
                         className="section-meta"
                         style={{ color: 'var(--accent)', fontWeight: 700 }}
                       >
-                        Pregunta aleatoria (0 tokens al cambiar)
+                        Tópico aleatorio (0 tokens)
                       </span>
-                      <button
-                        id="roll-random-btn"
-                        type="button"
-                        className="chip-btn"
-                        style={{ minHeight: 30, padding: '2px 10px', fontSize: '0.76rem' }}
-                        onClick={onRollRandomQuestion}
-                      >
-                        <Dices size={13} />
-                        <span>Otra pregunta</span>
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          id="edit-random-as-custom-btn"
+                          type="button"
+                          className="chip-btn"
+                          style={{ minHeight: 30, padding: '2px 9px', fontSize: '0.75rem' }}
+                          onClick={() => {
+                            onChangeCustomAngle(currentRandomQuestion);
+                            onSelectAngle('custom');
+                          }}
+                          title="Editar esta idea como tópico personalizado"
+                        >
+                          <Pencil size={12} />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          id="roll-random-btn"
+                          type="button"
+                          className="chip-btn"
+                          style={{ minHeight: 30, padding: '2px 10px', fontSize: '0.75rem' }}
+                          onClick={onRollRandomQuestion}
+                        >
+                          <Dices size={13} />
+                          <span>Otra idea</span>
+                        </button>
+                      </div>
                     </div>
                     <p className="randomizer-question">{currentRandomQuestion}</p>
                   </div>
@@ -404,7 +524,10 @@ export function ArticleDetailView({
                     className="btn btn-primary"
                     style={{ width: '100%' }}
                     onClick={onGenerateBriefing}
-                    disabled={isGenerating}
+                    disabled={
+                      isGenerating ||
+                      (selectedAngleId === 'custom' && !customAngleText.trim())
+                    }
                   >
                     {isGenerating ? (
                       <>

@@ -34,6 +34,7 @@ interface TopicDetailViewProps {
   errorMsg: string | null;
   errorHint: string | null;
   errorRawDetail: string | null;
+  chatError: string | null;
   noticeMsg: string | null;
   activeModelId: string;
   hasApiKey: boolean;
@@ -67,6 +68,7 @@ export function TopicDetailView({
   errorMsg,
   errorHint,
   errorRawDetail,
+  chatError,
   noticeMsg,
   activeModelId,
   hasApiKey,
@@ -361,6 +363,7 @@ export function TopicDetailView({
               chat={activeBriefing.chat}
               hasApiKey={hasApiKey}
               isSending={isSendingChat}
+              chatError={chatError}
               onSendQuestion={onSendChat}
               onOpenApiKeyModal={onOpenApiKeyModal}
             />

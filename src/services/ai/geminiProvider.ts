@@ -1,7 +1,10 @@
-import type { ModelOption } from '../../types/models';
+import type { ModelOption, VerifiedSource } from '../../types/models';
 import { getAngleById } from '../../data/angles';
 import { buildDateWindow, getDaysSince } from '../../utils/time';
-import { cleanForSpeech } from '../../utils/sentences';
+import {
+  cleanForSpeech,
+  stripMarkdownPreservingCitations,
+} from '../../utils/sentences';
 import { buildGroundedSegments, type GeminiGroundingMetadata } from '../citations';
 import { buildFreeNewsContextBlock, searchGdeltNews } from '../freeNewsSearch';
 import {
@@ -558,11 +561,9 @@ export class GeminiNewsProvider implements NewsAIProvider {
     maxOutputTokens: number;
     useGoogleSearchTool: boolean;
   }): Promise<{ data: GeminiGenerateResponse; modelUsed: string }> {
-    const backups = FREE_TIER_MODEL_PRIORITY.filter(
-      (id) =>
-        id !== params.preferredModelId &&
-        (!params.useGoogleSearchTool || !id.startsWith('gemma-'))
-    ).slice(0, 2);
+    const backups = params.useGoogleSearchTool
+      ? []
+      : FREE_TIER_MODEL_PRIORITY.filter((id) => id !== params.preferredModelId).slice(0, 2);
 
     const candidates = [params.preferredModelId, ...backups];
     let lastError: unknown;
@@ -612,7 +613,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
         if (err instanceof AIError && err.code === 'GROUNDING_UNAVAILABLE') {
           throw err;
         }
-        if (!isRetryableModelFailure(err)) {
+        if (params.useGoogleSearchTool || !isRetryableModelFailure(err)) {
           throw err;
         }
       }
@@ -728,10 +729,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
       } catch (err) {
         const groundingBlocked =
           err instanceof AIError &&
-          (err.code === 'GROUNDING_UNAVAILABLE' ||
-            (err.code === 'QUOTA_EXCEEDED' &&
-              (/limit\s*:\s*0\b/i.test(err.rawDetail ?? '') ||
-                /grounding|search/i.test(err.rawDetail ?? ''))));
+          (err.code === 'GROUNDING_UNAVAILABLE' || err.code === 'QUOTA_EXCEEDED');
 
         if (!groundingBlocked) {
           throw err;
@@ -778,7 +776,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
           modelUsed = res.modelUsed;
           sourceProvider = 'none';
           fallbackNotice =
-            'Tu clave gratuita no tiene cuota para Google Search Grounding; se generó respuesta directa sin búsqueda web.';
+            'Tu clave gratuita rechazó la búsqueda de Google (429); se actualizó usando el modelo sin búsqueda web.';
         }
       }
     }
@@ -837,7 +835,20 @@ export class GeminiNewsProvider implements NewsAIProvider {
 
   async askFollowUp(params: FollowUpParams): Promise<FollowUpResult> {
     const compactContext = cleanForSpeech(params.briefingText).slice(0, 1800);
-    const recentHistory = params.history.slice(-6).map((turn) => ({
+    const trimmedQuestion = params.question.trim();
+
+    // Defensively drop trailing user turn if caller already appended the current question
+    const historyWithoutDuplicate = [...params.history];
+    const lastTurn = historyWithoutDuplicate[historyWithoutDuplicate.length - 1];
+    if (
+      lastTurn &&
+      lastTurn.role === 'user' &&
+      lastTurn.text.trim() === trimmedQuestion
+    ) {
+      historyWithoutDuplicate.pop();
+    }
+
+    const recentHistory = historyWithoutDuplicate.slice(-6).map((turn) => ({
       role: turn.role === 'user' ? 'user' : 'model',
       parts: [{ text: turn.text }],
     }));
@@ -845,30 +856,63 @@ export class GeminiNewsProvider implements NewsAIProvider {
     const isGemma = params.modelId.toLowerCase().startsWith('gemma-');
     const useSearch = params.useWebSearch && !isGemma;
 
+    const sourcesBlock =
+      params.briefingSources.length > 0
+        ? params.briefingSources
+            .map(
+              (s) =>
+                `[${s.index}] ${s.publisher} (${s.publishedYear ?? 's. f.'}): ${s.title} — ${s.domain}`
+            )
+            .join('\n')
+        : 'Sin fuentes externas adjuntas.';
+
+    const strictRules = useSearch
+      ? [
+          `Tema: "${params.topicTitle}".`,
+          `Titular del resumen actual: "${params.briefingHeadline}".`,
+          `Resumen actual:\n${compactContext}`,
+          `Fuentes ya citadas:\n${sourcesBlock}`,
+          `Reglas: Responde en español directo (máx. 120 palabras), en texto plano sin markdown (cero **, cero *, cero #). Prioriza los hechos del resumen y compleméntalos solo con búsqueda web verificada.`,
+        ].join('\n\n')
+      : [
+          `Tema: "${params.topicTitle}".`,
+          `Titular del resumen actual: "${params.briefingHeadline}".`,
+          `Resumen actual:\n${compactContext}`,
+          `Fuentes citadas en este resumen:\n${sourcesBlock}`,
+          `REGLAS ESTRICTAS (OBLIGATORIAS):`,
+          `1. Responde EXCLUSIVAMENTE usando los hechos que aparecen en el "Resumen actual" y las "Fuentes citadas en este resumen".`,
+          `2. Cuando menciones un dato del resumen, incluye su número de fuente [1], [2] correspondiente al final de la oración.`,
+          `3. ESTÁ PROHIBIDO usar tu memoria previa, conocimiento general o agregar datos biográficos/externos que NO estén en este resumen o sus fuentes.`,
+          `4. Si el usuario pregunta algo que NO aparece en este resumen ni en sus fuentes citadas, responde con honestidad y brevedad: "Ese dato no aparece en este resumen ni en sus fuentes citadas. Este resumen solo cubre ..." y menciona que puede activar "Web ON" si quiere buscar fuera de esta noticia.`,
+          `5. Escribe en español plano y directo (máx. 120 palabras). Cero markdown: no uses **negritas**, *cursivas*, # títulos ni viñetas.`,
+        ].join('\n\n');
+
     const contents = [
       {
         role: 'user',
-        parts: [
-          {
-            text: `Contexto del tema "${params.topicTitle}":\n${compactContext}\n\nResponde dudas puntuales del usuario sobre este tema en español directo, breve (máx. 120 palabras) y sin relleno.`,
-          },
-        ],
+        parts: [{ text: strictRules }],
       },
       {
         role: 'model',
-        parts: [{ text: 'Entendido, responderé directo y conciso sobre este contexto.' }],
+        parts: [
+          {
+            text: useSearch
+              ? 'Entendido, responderé breve y sin markdown combinando el resumen con búsqueda verificada.'
+              : 'Entendido. Responderé exclusivamente con los datos de este resumen y sus fuentes citadas, sin usar memoria externa ni markdown.',
+          },
+        ],
       },
       ...recentHistory,
       {
         role: 'user',
-        parts: [{ text: params.question }],
+        parts: [{ text: trimmedQuestion }],
       },
     ];
 
     const body: Record<string, unknown> = {
       contents,
       generationConfig: {
-        temperature: 0.3,
+        temperature: useSearch ? 0.25 : 0.15,
         maxOutputTokens: 450,
       },
     };
@@ -877,15 +921,35 @@ export class GeminiNewsProvider implements NewsAIProvider {
       body.tools = [{ google_search: {} }];
     }
 
-    const data = await fetchGeminiJson<GeminiGenerateResponse>(
-      `${GEMINI_BASE}/models/${encodeURIComponent(params.modelId)}:generateContent`,
-      params.apiKey,
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      },
-      params.modelId
-    );
+    let data: GeminiGenerateResponse;
+    try {
+      data = await fetchGeminiJson<GeminiGenerateResponse>(
+        `${GEMINI_BASE}/models/${encodeURIComponent(params.modelId)}:generateContent`,
+        params.apiKey,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+        },
+        params.modelId
+      );
+    } catch (err) {
+      if (
+        useSearch &&
+        err instanceof AIError &&
+        (err.code === 'QUOTA_EXCEEDED' || err.code === 'GROUNDING_UNAVAILABLE')
+      ) {
+        throw new AIError(
+          'GROUNDING_UNAVAILABLE',
+          'Tu clave gratuita no permitió búsqueda web en vivo para el chat (429). Apaga "Web ON" para preguntar solo sobre este resumen.',
+          {
+            status: err.status,
+            rawDetail: err.rawDetail,
+            modelId: params.modelId,
+          }
+        );
+      }
+      throw err;
+    }
 
     const candidate = data.candidates?.[0];
     const rawText = (candidate?.content?.parts ?? [])
@@ -899,11 +963,35 @@ export class GeminiNewsProvider implements NewsAIProvider {
       });
     }
 
-    const grounded = buildGroundedSegments(rawText, candidate?.groundingMetadata);
+    const cleanedText = stripMarkdownPreservingCitations(rawText);
+
+    let citedSources: VerifiedSource[];
+    if (useSearch) {
+      const grounded = buildGroundedSegments(
+        cleanedText,
+        candidate?.groundingMetadata
+      );
+      citedSources = grounded.sources;
+    } else {
+      const matchedIndices = new Set<number>();
+      for (const m of cleanedText.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+        m[1]
+          .split(',')
+          .map((n) => Number.parseInt(n.trim(), 10))
+          .filter((n) => Number.isFinite(n))
+          .forEach((n) => matchedIndices.add(n));
+      }
+      citedSources = params.briefingSources.filter((s) =>
+        matchedIndices.has(s.index)
+      );
+    }
 
     return {
-      text: rawText.replace(/\s*\[(\d+(?:\s*,\s*\d+)*)\]/g, '').trim(),
-      sources: grounded.sources,
+      text: cleanedText
+        .replace(/\s*\[(\d+(?:\s*,\s*\d+)*)\]/g, '')
+        .replace(/\s+([.,;!?])/g, '$1')
+        .trim(),
+      sources: citedSources,
       groundingMetadata: candidate?.groundingMetadata,
       inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
       outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,

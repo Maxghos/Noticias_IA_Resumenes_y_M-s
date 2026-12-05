@@ -48,24 +48,36 @@ const SPANISH_STOPWORDS = new Set([
   'como',
 ]);
 
-export function buildGdeltQuery(topicTitle: string, subtitle?: string): string {
-  const combined = `${topicTitle} ${subtitle ?? ''}`
+function tokenizeForQuery(text: string): string[] {
+  return text
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[()[\]{}"'.,:;!?/\\|+_*~`@#$%^&=<>\-]/g, ' ')
-    .trim();
-
-  const tokens = combined
+    .trim()
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2 && !SPANISH_STOPWORDS.has(t.toLowerCase()));
+}
 
+export function buildGdeltQuery(topicTitle: string, subtitle?: string): string {
+  const titleTokens = tokenizeForQuery(topicTitle);
   const unique: string[] = [];
-  for (const t of tokens) {
+
+  for (const t of titleTokens) {
     if (!unique.some((u) => u.toLowerCase() === t.toLowerCase())) {
       unique.push(t);
     }
-    if (unique.length >= 4) break;
+    if (unique.length >= 3) break;
+  }
+
+  if (unique.length < 2 && subtitle) {
+    const subTokens = tokenizeForQuery(subtitle);
+    for (const t of subTokens) {
+      if (!unique.some((u) => u.toLowerCase() === t.toLowerCase())) {
+        unique.push(t);
+      }
+      if (unique.length >= 3) break;
+    }
   }
 
   return unique.join(' ') || topicTitle.trim();

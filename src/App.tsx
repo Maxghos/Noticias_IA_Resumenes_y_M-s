@@ -80,6 +80,7 @@ export function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorHint, setErrorHint] = useState<string | null>(null);
   const [errorRawDetail, setErrorRawDetail] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
   const [topicModalOpen, setTopicModalOpen] = useState(false);
@@ -321,6 +322,7 @@ export function App() {
       setErrorMsg(null);
       setErrorHint(null);
       setErrorRawDetail(null);
+      setChatError(null);
       setNoticeMsg(null);
 
       let rolled = '';
@@ -372,6 +374,7 @@ export function App() {
       setErrorMsg(null);
       setErrorHint(null);
       setErrorRawDetail(null);
+      setChatError(null);
       setNoticeMsg(null);
 
       if (angleId === 'random' && !forceRefresh) {
@@ -554,10 +557,9 @@ export function App() {
       }
 
       setIsSendingChat(true);
-      setErrorMsg(null);
-      setErrorHint(null);
-      setErrorRawDetail(null);
+      setChatError(null);
 
+      const previousHistory = activeBriefing.chat;
       const userTurn: ChatTurn = {
         id: makeId('turn'),
         role: 'user',
@@ -568,7 +570,7 @@ export function App() {
 
       const withUser: Briefing = {
         ...activeBriefing,
-        chat: [...activeBriefing.chat, userTurn],
+        chat: [...previousHistory, userTurn],
       };
       await saveBriefing(withUser);
       setBriefings((prev) =>
@@ -580,8 +582,10 @@ export function App() {
           apiKey: settings.apiKey,
           modelId: settings.modelId,
           topicTitle: activeBriefing.topicTitle,
+          briefingHeadline: activeBriefing.headline,
           briefingText: activeBriefing.rawText,
-          history: withUser.chat,
+          briefingSources: activeBriefing.sources,
+          history: previousHistory,
           question,
           useWebSearch,
         });
@@ -610,17 +614,20 @@ export function App() {
           recordApiUsage(prev, {
             inputTokens: res.inputTokens,
             outputTokens: res.outputTokens,
-            usedSearch: useWebSearch,
+            usedSearch: res.usedWebSearch,
           })
         );
       } catch (err) {
+        // Restore briefing without the failed dangling user message
+        await saveBriefing(activeBriefing);
+        setBriefings((prev) =>
+          prev.map((b) => (b.id === activeBriefing.id ? activeBriefing : b))
+        );
+
         if (err instanceof AIError) {
-          setErrorMsg(err.message);
-          setErrorHint(err.recoverableHint ?? null);
-          setErrorRawDetail(err.rawDetail ?? null);
+          setChatError(err.message);
         } else {
-          setErrorMsg('No se pudo responder la pregunta.');
-          setErrorRawDetail(null);
+          setChatError('No se pudo responder la pregunta.');
         }
       } finally {
         setIsSendingChat(false);
@@ -791,6 +798,7 @@ export function App() {
               errorMsg={errorMsg}
               errorHint={errorHint}
               errorRawDetail={errorRawDetail}
+              chatError={chatError}
               noticeMsg={noticeMsg}
               activeModelId={settings.modelId}
               hasApiKey={hasApiKey}
@@ -801,6 +809,7 @@ export function App() {
                 setErrorMsg(null);
                 setErrorHint(null);
                 setErrorRawDetail(null);
+                setChatError(null);
                 setNoticeMsg(null);
               }}
               onEditTopic={() => {

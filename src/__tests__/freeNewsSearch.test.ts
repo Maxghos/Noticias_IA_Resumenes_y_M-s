@@ -7,9 +7,15 @@ import {
 import { buildSegmentsWithPrebuiltSources } from '../services/citations';
 
 describe('freeNewsSearch (GDELT DOC 2.0)', () => {
-  it('sanitizes Spanish accents, parentheses, and stopwords into clean query tokens', () => {
+  it('sanitizes Spanish accents, parentheses, and stopwords into focused 3-token queries', () => {
     expect(buildGdeltQuery('IA en China (DeepSeek y chips)', 'Modelos abiertos')).toBe(
-      'IA China DeepSeek chips'
+      'IA China DeepSeek'
+    );
+    expect(buildGdeltQuery('Jensen Huang y Nvidia', 'Chips de IA, Blackwell, Rubin y nube')).toBe(
+      'Jensen Huang Nvidia'
+    );
+    expect(buildGdeltQuery('Nvidia', 'Chips de IA y centros de datos')).toBe(
+      'Nvidia Chips IA'
     );
     expect(buildGdeltQuery('Economía y tasas de interés')).toBe(
       'Economia tasas interes'

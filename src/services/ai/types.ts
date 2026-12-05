@@ -75,7 +75,9 @@ export interface FollowUpParams {
   apiKey: string;
   modelId: string;
   topicTitle: string;
+  briefingHeadline: string;
   briefingText: string;
+  briefingSources: VerifiedSource[];
   history: ChatTurn[];
   question: string;
   useWebSearch: boolean;

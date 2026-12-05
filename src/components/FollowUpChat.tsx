@@ -6,6 +6,7 @@ interface FollowUpChatProps {
   chat: ChatTurn[];
   hasApiKey: boolean;
   isSending: boolean;
+  chatError: string | null;
   onSendQuestion: (question: string, useWebSearch: boolean) => Promise<void>;
   onOpenApiKeyModal: () => void;
 }
@@ -20,6 +21,7 @@ export function FollowUpChat({
   chat,
   hasApiKey,
   isSending,
+  chatError,
   onSendQuestion,
   onOpenApiKeyModal,
 }: FollowUpChatProps) {
@@ -51,12 +53,18 @@ export function FollowUpChat({
           className={`chip-btn ${useWeb ? 'is-active' : ''}`}
           style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.74rem' }}
           onClick={() => setUseWeb((v) => !v)}
-          title="Por defecto apagado para ahorrar cuota de búsqueda"
+          title="Apagado responde solo usando este resumen y sus fuentes citadas"
         >
           <Globe size={13} />
-          <span>{useWeb ? 'Web ON' : 'Solo contexto'}</span>
+          <span>{useWeb ? 'Web ON' : 'Solo esta noticia'}</span>
         </button>
       </div>
+
+      <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--ink-secondary)' }}>
+        {useWeb
+          ? 'Intentará buscar en la web si tu clave gratuita tiene cuota de búsqueda.'
+          : 'Responde únicamente con los hechos y fuentes de este resumen (sin memoria externa).'}
+      </p>
 
       <div className="chip-scroll">
         {STARTER_FOLLOWUPS.map((chip, idx) => (
@@ -91,7 +99,7 @@ export function FollowUpChat({
               {turn.role === 'assistant' && turn.sources && turn.sources.length > 0 && (
                 <div style={{ marginTop: 6, fontSize: '0.74rem', opacity: 0.85 }}>
                   Fuentes:{' '}
-                  {turn.sources.map((s, idx) => (
+                  {turn.sources.map((s) => (
                     <a
                       key={s.id}
                       href={s.url}
@@ -99,13 +107,19 @@ export function FollowUpChat({
                       rel="noopener noreferrer"
                       style={{ textDecoration: 'underline', marginRight: 6 }}
                     >
-                      [{idx + 1}] {s.publisher}
+                      [{s.index}] {s.publisher}
                     </a>
                   ))}
                 </div>
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {chatError && (
+        <div className="alert-box is-error" role="alert" style={{ fontSize: '0.82rem' }}>
+          {chatError}
         </div>
       )}
 

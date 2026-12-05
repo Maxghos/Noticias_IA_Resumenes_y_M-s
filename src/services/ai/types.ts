@@ -3,8 +3,8 @@ import type {
   BriefingLength,
   ChatTurn,
   ModelOption,
+  NewsArticle,
   NewsSearchMode,
-  Topic,
   VerifiedSource,
 } from '../../types/models';
 import type { GeminiGroundingMetadata } from '../citations';
@@ -49,7 +49,7 @@ export class AIError extends Error {
 export interface GenerateBriefingParams {
   apiKey: string;
   modelId: string;
-  topic: Topic;
+  article: NewsArticle;
   angleId: BriefingAngleId;
   length: BriefingLength;
   useWebSearch: boolean;
@@ -63,7 +63,7 @@ export interface GenerateBriefingResult {
   groundingMetadata?: GeminiGroundingMetadata;
   prebuiltSources?: VerifiedSource[];
   searchQueries?: string[];
-  sourceProvider?: 'gdelt' | 'google_search' | 'none';
+  sourceProvider?: 'article' | 'gdelt' | 'google_search' | 'none';
   fallbackNotice?: string;
   inputTokens: number;
   outputTokens: number;

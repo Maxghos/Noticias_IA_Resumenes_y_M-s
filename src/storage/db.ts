@@ -1,18 +1,26 @@
-import type { Briefing, Topic } from '../types/models';
-import { createDemoBriefings, createStarterTopics } from '../data/demoData';
+import type { Briefing, NewsArticle, Topic } from '../types/models';
+import { createStarterTopics } from '../data/defaultTopics';
 
 const DB_NAME = 'QuickNewsNowDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_TOPICS = 'topics';
 const STORE_BRIEFINGS = 'briefings';
 const STORE_AUDIO = 'audioCache';
-const SEEDED_FLAG = 'qnn_seeded_v1';
+const STORE_FEED = 'feedCache';
+const TOPICS_SEEDED_FLAG = 'qnn_topics_seeded_v2';
+const PURGED_DEMOS_FLAG = 'qnn_purged_demos_v2';
 
 export interface CachedAudioEntry {
   briefingId: string;
   blob: Blob;
   mimeType: string;
   createdAt: string;
+}
+
+export interface CachedFeedEntry {
+  feedKey: string;
+  articles: NewsArticle[];
+  fetchedAt: string;
 }
 
 export interface BackupPayload {
@@ -50,6 +58,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_AUDIO)) {
         db.createObjectStore(STORE_AUDIO, { keyPath: 'briefingId' });
       }
+      if (!db.objectStoreNames.contains(STORE_FEED)) {
+        db.createObjectStore(STORE_FEED, { keyPath: 'feedKey' });
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -81,29 +92,33 @@ export async function initDatabase(): Promise<{
   briefings: Briefing[];
 }> {
   try {
-    const existingTopics = await getAllTopics();
-    const existingBriefings = await getAllBriefings();
-    const alreadySeeded = localStorage.getItem(SEEDED_FLAG) === '1';
+    let existingTopics = await getAllTopics();
+    let existingBriefings = await getAllBriefings();
 
-    if (!alreadySeeded && existingTopics.length === 0 && existingBriefings.length === 0) {
+    // One-time purge of legacy demo briefings from v1
+    if (localStorage.getItem(PURGED_DEMOS_FLAG) !== '1') {
+      const demos = existingBriefings.filter(
+        (b) => b.isDemo || b.id.startsWith('demo-briefing-')
+      );
+      for (const demo of demos) {
+        await deleteBriefing(demo.id);
+      }
+      existingBriefings = existingBriefings.filter(
+        (b) => !b.isDemo && !b.id.startsWith('demo-briefing-')
+      );
+      localStorage.setItem(PURGED_DEMOS_FLAG, '1');
+    }
+
+    const topicsSeeded = localStorage.getItem(TOPICS_SEEDED_FLAG) === '1';
+    if (!topicsSeeded && existingTopics.length === 0) {
       const starterTopics = createStarterTopics();
-      const demoBriefings = createDemoBriefings();
-
       for (const topic of starterTopics) {
         await saveTopic(topic);
       }
-      for (const briefing of demoBriefings) {
-        await saveBriefing(briefing);
-      }
-      localStorage.setItem(SEEDED_FLAG, '1');
-
-      return {
-        topics: sortTopics(starterTopics),
-        briefings: sortBriefings(demoBriefings),
-      };
+      existingTopics = starterTopics;
     }
 
-    localStorage.setItem(SEEDED_FLAG, '1');
+    localStorage.setItem(TOPICS_SEEDED_FLAG, '1');
     return {
       topics: sortTopics(existingTopics),
       briefings: sortBriefings(existingBriefings),
@@ -111,7 +126,7 @@ export async function initDatabase(): Promise<{
   } catch {
     return {
       topics: sortTopics(createStarterTopics()),
-      briefings: sortBriefings(createDemoBriefings()),
+      briefings: [],
     };
   }
 }
@@ -191,6 +206,37 @@ export async function clearAudioCache(): Promise<void> {
     if (b.hasHdAudio) {
       await saveBriefing({ ...b, hasHdAudio: false });
     }
+  }
+}
+
+export async function getCachedFeed(
+  feedKey: string
+): Promise<CachedFeedEntry | undefined> {
+  try {
+    return await runTx<CachedFeedEntry | undefined>(
+      STORE_FEED,
+      'readonly',
+      (s) => s.get(feedKey)
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveCachedFeed(
+  feedKey: string,
+  articles: NewsArticle[]
+): Promise<void> {
+  try {
+    await runTx(STORE_FEED, 'readwrite', (s) =>
+      s.put({
+        feedKey,
+        articles,
+        fetchedAt: new Date().toISOString(),
+      } satisfies CachedFeedEntry)
+    );
+  } catch {
+    // ignore cache write issues
   }
 }
 

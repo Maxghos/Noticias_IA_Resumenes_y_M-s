@@ -45,7 +45,7 @@ export function FollowUpChat({
       <div className="section-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <MessageCircle size={18} color="var(--accent)" />
-          <h3 className="section-title">Pregunta puntual sobre este tema</h3>
+          <h3 className="section-title">Pregunta puntual sobre esta noticia</h3>
         </div>
         <button
           id="chat-web-toggle-btn"
@@ -63,7 +63,7 @@ export function FollowUpChat({
       <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--ink-secondary)' }}>
         {useWeb
           ? 'Intentará buscar en la web si tu clave gratuita tiene cuota de búsqueda.'
-          : 'Responde únicamente con los hechos y fuentes de este resumen (sin memoria externa).'}
+          : 'Responde únicamente con los hechos y fuentes de esta noticia (sin memoria externa).'}
       </p>
 
       <div className="chip-scroll">
@@ -130,7 +130,7 @@ export function FollowUpChat({
           className="text-input"
           placeholder={
             hasApiKey
-              ? 'Escribe una duda puntual sobre este resumen...'
+              ? 'Escribe una duda puntual sobre esta noticia...'
               : 'Conecta tu API Key para preguntar en vivo...'
           }
           value={question}

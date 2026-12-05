@@ -36,7 +36,12 @@ export function LiveTranscript({
           <Clock size={12} />
           <span>{briefing.dateWindowLabel}</span>
         </span>
-        {briefing.isDemo ? (
+        {briefing.id.startsWith('direct-') ? (
+          <span className="micro-badge is-verified">
+            <Sparkles size={12} />
+            <span>Lectura directa de la noticia (0 tok)</span>
+          </span>
+        ) : briefing.isDemo ? (
           <span className="micro-badge is-warn">
             <Sparkles size={12} />
             <span>Ejemplo local (0 tok)</span>
@@ -45,9 +50,11 @@ export function LiveTranscript({
           <span className="micro-badge is-verified">
             <CheckCircle2 size={12} />
             <span>
-              {briefing.sourceProvider === 'gdelt'
-                ? 'Verificado vía GDELT (0 tok búsqueda)'
-                : 'Verificado con Google Search'}
+              {briefing.sourceProvider === 'article'
+                ? 'Enfocado en esta noticia [1]'
+                : briefing.sourceProvider === 'gdelt'
+                  ? 'Verificado vía GDELT (0 tok búsqueda)'
+                  : 'Verificado con Google Search'}
             </span>
           </span>
         ) : (

@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { geminiProvider } from '../services/ai/geminiProvider';
-import type { Topic, VerifiedSource } from '../types/models';
+import type { NewsArticle, VerifiedSource } from '../types/models';
 
-const SAMPLE_TOPIC: Topic = {
-  id: 'topic-test',
-  title: 'Jensen Huang y Nvidia',
-  subtitle: 'Chips de IA',
-  category: 'person',
-  tint: 'indigo',
-  pinned: true,
-  createdAt: '2026-12-01T10:00:00.000Z',
-  lastCheckedAt: '2026-12-01T10:00:00.000Z',
-  recentRandomQuestions: [],
+const SAMPLE_ARTICLE: NewsArticle = {
+  id: 'art-test-1',
+  title: 'Nvidia amplía infraestructura eléctrica para chips de IA',
+  excerpt:
+    'La compañía coordina nueva capacidad energética y refrigeración líquida para centros de datos de próxima generación.',
+  publisher: 'Reuters',
+  domain: 'reuters.com',
+  url: 'https://www.reuters.com/tech/nvidia',
+  publishedAt: '2026-12-04T10:00:00.000Z',
+  publishedYear: '2026',
+  category: 'tech',
+  feedOrigin: 'rss',
+  apa7: 'Reuters. (2026). Nvidia amplía infraestructura eléctrica para chips de IA. Recuperado el 4 de diciembre de 2026, de https://www.reuters.com/tech/nvidia',
 };
 
 const SAMPLE_SOURCES: VerifiedSource[] = [
@@ -39,25 +42,72 @@ const SAMPLE_SOURCES: VerifiedSource[] = [
   },
 ];
 
-describe('generateBriefing 429 grounding fallback & askFollowUp strict grounding', () => {
+describe('generateBriefing article grounding, 429 fallback & askFollowUp strict grounding', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('recovers automatically on the same model when google_search returns generic 429 without "limit: 0" text', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+  it('in auto_free mode generates directly from the selected article without sending google_search tools (0 429s)', async () => {
+    let capturedTools: unknown;
+    let capturedPrompt = '';
 
-      // GDELT returns empty so generateBriefing tries google_search tool
-      if (url.includes('api.gdeltproject.org')) {
-        return new Response(JSON.stringify({ articles: [] }), { status: 200 });
-      }
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        tools?: unknown[];
+        contents?: Array<{ parts: Array<{ text: string }> }>;
+      };
+      capturedTools = body.tools;
+      capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? '';
 
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: 'TITULAR: Demanda eléctrica y refrigeración líquida en Nvidia\nNvidia amplía su infraestructura energética para centros de datos de IA [1].',
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 28 },
+        }),
+        { status: 200 }
+      );
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await geminiProvider.generateBriefing({
+      apiKey: 'AIzaSyTestKey123',
+      modelId: 'gemini-3.5-flash-lite',
+      article: SAMPLE_ARTICLE,
+      angleId: 'tldr',
+      length: 'short',
+      useWebSearch: true,
+      searchMode: 'auto_free',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedTools).toBeUndefined();
+    expect(capturedPrompt).toContain(SAMPLE_ARTICLE.title);
+    expect(capturedPrompt).toContain(SAMPLE_ARTICLE.url);
+    expect(res.sourceProvider).toBe('article');
+    expect(res.prebuiltSources).toHaveLength(1);
+    expect(res.prebuiltSources?.[0].index).toBe(1);
+    expect(res.prebuiltSources?.[0].url).toBe(SAMPLE_ARTICLE.url);
+    expect(res.headline).toBe('Demanda eléctrica y refrigeración líquida en Nvidia');
+  });
+
+  it('recovers automatically on the same model when google_grounding returns 429 and anchors back to article [1]', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         tools?: unknown[];
       };
 
-      // First Gemini call has tools: [{ google_search: {} }] -> generic 429 without literal "limit: 0"
+      // First Gemini call has tools: [{ google_search: {} }] -> 429 RESOURCE_EXHAUSTED
       if (Array.isArray(body.tools) && body.tools.length > 0) {
         return new Response(
           JSON.stringify({
@@ -71,7 +121,7 @@ describe('generateBriefing 429 grounding fallback & askFollowUp strict grounding
         );
       }
 
-      // Second Gemini call without tools succeeds cleanly on the same model
+      // Fallback call without tools succeeds cleanly on the same model
       return new Response(
         JSON.stringify({
           candidates: [
@@ -79,7 +129,7 @@ describe('generateBriefing 429 grounding fallback & askFollowUp strict grounding
               content: {
                 parts: [
                   {
-                    text: 'TITULAR: Demanda de infraestructura IA en Nvidia\nNvidia concentra esfuerzos en centros de datos y refrigeración líquida.',
+                    text: 'TITULAR: Demanda de infraestructura IA en Nvidia\nNvidia concentra esfuerzos en centros de datos y refrigeración líquida [1].',
                   },
                 ],
               },
@@ -96,19 +146,20 @@ describe('generateBriefing 429 grounding fallback & askFollowUp strict grounding
     const res = await geminiProvider.generateBriefing({
       apiKey: 'AIzaSyTestKey123',
       modelId: 'gemini-3.5-flash-lite',
-      topic: SAMPLE_TOPIC,
+      article: SAMPLE_ARTICLE,
       angleId: 'tldr',
       length: 'short',
       useWebSearch: true,
-      searchMode: 'auto_free',
+      searchMode: 'google_grounding',
     });
 
     expect(res.modelUsed).toBe('gemini-3.5-flash-lite');
-    expect(res.sourceProvider).toBe('none');
+    expect(res.sourceProvider).toBe('article');
+    expect(res.prebuiltSources).toHaveLength(1);
+    expect(res.prebuiltSources?.[0].url).toBe(SAMPLE_ARTICLE.url);
     expect(res.fallbackNotice).toContain('429');
     expect(res.headline).toBe('Demanda de infraestructura IA en Nvidia');
 
-    // Only 1 GDELT call + 1 failed google_search call + 1 fallback call without tools
     const geminiCalls = fetchMock.mock.calls.filter(([u]) =>
       String(u).includes('generativelanguage.googleapis.com')
     );
@@ -173,13 +224,11 @@ describe('generateBriefing 429 grounding fallback & askFollowUp strict grounding
     expect(systemUserText).toContain('[1] Reuters (2026): Nvidia amplía infraestructura eléctrica para IA');
     expect(systemUserText).toContain('ESTÁ PROHIBIDO usar tu memoria previa');
 
-    // Question must NOT appear twice consecutively when trailing history matches question
     const userTurns = (capturedBody.contents ?? []).filter(
       (c) => c.role === 'user' && c.parts[0]?.text === '¿Qué prioriza Nvidia?'
     );
     expect(userTurns).toHaveLength(1);
 
-    // Markdown ** must be stripped and [1] mapped back to SAMPLE_SOURCES[0]
     expect(res.text).toBe('Según este resumen, Nvidia se enfoca en infraestructura eléctrica.');
     expect(res.sources).toHaveLength(1);
     expect(res.sources[0].publisher).toBe('Reuters');

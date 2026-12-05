@@ -1,12 +1,12 @@
 import type { ModelOption, VerifiedSource } from '../../types/models';
 import { getAngleById } from '../../data/angles';
-import { buildDateWindow, getDaysSince } from '../../utils/time';
+import { formatShortDate } from '../../utils/time';
 import {
   cleanForSpeech,
   stripMarkdownPreservingCitations,
 } from '../../utils/sentences';
 import { buildGroundedSegments, type GeminiGroundingMetadata } from '../citations';
-import { buildFreeNewsContextBlock, searchGdeltNews } from '../freeNewsSearch';
+import { articleToVerifiedSource } from '../liveFeedService';
 import {
   AIError,
   type FollowUpParams,
@@ -626,9 +626,10 @@ export class GeminiNewsProvider implements NewsAIProvider {
     params: GenerateBriefingParams
   ): Promise<GenerateBriefingResult> {
     const angle = getAngleById(params.angleId);
-    const { label: dateWindowLabel, promptRange } = buildDateWindow(
-      params.topic.lastCheckedAt
-    );
+    const article = params.article;
+    const articleSource = articleToVerifiedSource(article, 1);
+    const publishedLabel = formatShortDate(article.publishedAt) || 'Hoy';
+    const dateWindowLabel = publishedLabel;
 
     const isShort = params.length === 'short';
     const wordBudget = isShort ? '115 a 165 palabras' : '300 a 420 palabras';
@@ -636,90 +637,52 @@ export class GeminiNewsProvider implements NewsAIProvider {
 
     const focusLine =
       params.angleId === 'random' && params.customQuestion
-        ? `Pregunta específica a responder: "${params.customQuestion}".`
+        ? `Pregunta específica sobre esta noticia: "${params.customQuestion}".`
         : `Enfoque (${angle.label}): ${angle.promptDirective}`;
 
     const systemText =
-      'Eres el editor de audio de QuickNewsNow. Hablas en español claro, directo y natural, pensado para escucharse en celular. Cero viñetas, cero asteriscos, cero saludos de relleno, cero URLs habladas.';
+      'Eres el editor de audio de QuickNewsNow. Hablas en español claro, directo y natural, pensado para escucharse en celular. Tu regla de oro es analizar exclusivamente la noticia seleccionada y sus fuentes verificadas, sin inventar datos.';
 
-    const buildPrompt = (extraContext?: string, hasGroundedSources?: boolean) =>
+    const articleContext = [
+      `NOTICIA SELECCIONADA (fuente [1]):`,
+      `Titular: "${article.title}"`,
+      `Medio: ${article.publisher} (${article.domain})`,
+      `Publicado: ${publishedLabel}`,
+      `Enlace: ${article.url}`,
+      `Extracto disponible: ${article.excerpt || article.title}`,
+      `Referencia APA 7: ${article.apa7}`,
+    ].join('\n');
+
+    const buildPrompt = (allowGoogleSearch: boolean) =>
       [
-        `Tema: "${params.topic.title}"${params.topic.subtitle ? ` (${params.topic.subtitle})` : ''}.`,
-        promptRange,
+        articleContext,
+        '',
         focusLine,
-        extraContext ? `\n${extraContext}\n` : '',
         `Extensión estricta: ${wordBudget}.`,
         `Formato exacto:`,
-        `TITULAR: <frase corta de máximo 12 palabras con el dato central>`,
-        `<párrafo(s) corridos listos para leerse en voz alta como nota de voz, con oraciones claras y bien puntuadas, sin viñetas ni markdown ni URLs>.`,
-        hasGroundedSources
-          ? 'Basa cada afirmación en los titulares entregados e incluye las referencias [1], [2] al final de las oraciones correspondientes. No inventes hechos fuera de esas fuentes.'
-          : params.useWebSearch
-            ? 'Basa cada afirmación en información verificada reciente y prioriza fuentes periodísticas u oficiales confiables.'
-            : 'Si no tienes certeza de un evento posterior a tu conocimiento, dilo honestamente sin inventar.',
-      ]
-        .filter(Boolean)
-        .join('\n');
+        `TITULAR: <frase corta de máximo 12 palabras fiel al hecho central de esta noticia>`,
+        `<párrafo(s) corridos listos para leerse en voz alta como nota de voz, con oraciones claras y bien puntuadas, sin viñetas ni markdown ni URLs habladas>.`,
+        allowGoogleSearch
+          ? 'Enfócate en esta noticia específica ([1]) y usa búsqueda web verificada solo para confirmar o ampliar detalles directos de este hecho. Incluye referencias [1], [2] al final de las oraciones.'
+          : 'Basa tu explicación en la noticia seleccionada ([1]) y agrega referencia [1] al final de las oraciones clave. Si un detalle específico no aparece en el titular o extracto disponible, acláralo con transparencia en vez de inventarlo.',
+      ].join('\n');
 
-    const daysAgo = getDaysSince(params.topic.lastCheckedAt);
-    const searchDays = daysAgo === null ? 7 : Math.max(2, Math.min(30, daysAgo + 1));
     const searchMode = params.searchMode ?? 'auto_free';
 
     let finalData: GeminiGenerateResponse | null = null;
     let modelUsed = params.modelId;
     let prebuiltSources: GenerateBriefingResult['prebuiltSources'];
     let searchQueries: string[] | undefined;
-    let sourceProvider: GenerateBriefingResult['sourceProvider'] = 'none';
+    let sourceProvider: GenerateBriefingResult['sourceProvider'] = 'article';
     let fallbackNotice: string | undefined;
 
-    if (params.useWebSearch && (searchMode === 'auto_free' || searchMode === 'gdelt')) {
-      const gdelt = await searchGdeltNews({
-        topicTitle: params.topic.title,
-        subtitle: params.topic.subtitle,
-        days: searchDays,
-        maxRecords: 7,
-      });
-
-      if (gdelt.sources.length > 0) {
-        const contextBlock = buildFreeNewsContextBlock(gdelt.sources);
-        const res = await this.callTextGeneration({
-          apiKey: params.apiKey,
-          preferredModelId: params.modelId,
-          systemText,
-          promptText: buildPrompt(contextBlock, true),
-          maxOutputTokens,
-          useGoogleSearchTool: false,
-        });
-        finalData = res.data;
-        modelUsed = res.modelUsed;
-        prebuiltSources = gdelt.sources;
-        searchQueries = [gdelt.query];
-        sourceProvider = 'gdelt';
-      } else if (searchMode === 'gdelt') {
-        const res = await this.callTextGeneration({
-          apiKey: params.apiKey,
-          preferredModelId: params.modelId,
-          systemText,
-          promptText: buildPrompt(undefined, false),
-          maxOutputTokens,
-          useGoogleSearchTool: false,
-        });
-        finalData = res.data;
-        modelUsed = res.modelUsed;
-        sourceProvider = 'none';
-        fallbackNotice =
-          'GDELT no encontró titulares recientes exactos; se generó el resumen directo sin búsqueda web.';
-      }
-    }
-
-    if (!finalData && params.useWebSearch) {
-      // Either google_grounding mode, or auto_free when GDELT returned 0 articles
+    if (params.useWebSearch && searchMode === 'google_grounding') {
       try {
         const res = await this.callTextGeneration({
           apiKey: params.apiKey,
           preferredModelId: params.modelId,
           systemText,
-          promptText: buildPrompt(undefined, false),
+          promptText: buildPrompt(true),
           maxOutputTokens,
           useGoogleSearchTool: true,
         });
@@ -735,49 +698,21 @@ export class GeminiNewsProvider implements NewsAIProvider {
           throw err;
         }
 
-        // Try GDELT if we were in google_grounding mode, otherwise degrade to pure model text
-        if (searchMode === 'google_grounding') {
-          const gdelt = await searchGdeltNews({
-            topicTitle: params.topic.title,
-            subtitle: params.topic.subtitle,
-            days: searchDays,
-            maxRecords: 7,
-          });
-          if (gdelt.sources.length > 0) {
-            const contextBlock = buildFreeNewsContextBlock(gdelt.sources);
-            const res = await this.callTextGeneration({
-              apiKey: params.apiKey,
-              preferredModelId: params.modelId,
-              systemText,
-              promptText: buildPrompt(contextBlock, true),
-              maxOutputTokens,
-              useGoogleSearchTool: false,
-            });
-            finalData = res.data;
-            modelUsed = res.modelUsed;
-            prebuiltSources = gdelt.sources;
-            searchQueries = [gdelt.query];
-            sourceProvider = 'gdelt';
-            fallbackNotice =
-              'Tu clave gratuita no permitió Google Search Grounding; se usaron noticias gratis vía GDELT (0 tokens).';
-          }
-        }
-
-        if (!finalData) {
-          const res = await this.callTextGeneration({
-            apiKey: params.apiKey,
-            preferredModelId: params.modelId,
-            systemText,
-            promptText: buildPrompt(undefined, false),
-            maxOutputTokens,
-            useGoogleSearchTool: false,
-          });
-          finalData = res.data;
-          modelUsed = res.modelUsed;
-          sourceProvider = 'none';
-          fallbackNotice =
-            'Tu clave gratuita rechazó la búsqueda de Google (429); se actualizó usando el modelo sin búsqueda web.';
-        }
+        const res = await this.callTextGeneration({
+          apiKey: params.apiKey,
+          preferredModelId: params.modelId,
+          systemText,
+          promptText: buildPrompt(false),
+          maxOutputTokens,
+          useGoogleSearchTool: false,
+        });
+        finalData = res.data;
+        modelUsed = res.modelUsed;
+        prebuiltSources = [articleSource];
+        searchQueries = [article.url];
+        sourceProvider = 'article';
+        fallbackNotice =
+          'Tu clave gratuita rechazó Google Search Grounding (429); el resumen se generó enfocándose directamente en esta noticia [1].';
       }
     }
 
@@ -786,13 +721,15 @@ export class GeminiNewsProvider implements NewsAIProvider {
         apiKey: params.apiKey,
         preferredModelId: params.modelId,
         systemText,
-        promptText: buildPrompt(undefined, false),
+        promptText: buildPrompt(false),
         maxOutputTokens,
         useGoogleSearchTool: false,
       });
       finalData = res.data;
       modelUsed = res.modelUsed;
-      sourceProvider = 'none';
+      prebuiltSources = [articleSource];
+      searchQueries = [article.url];
+      sourceProvider = 'article';
     }
 
     if (modelUsed !== params.modelId && !fallbackNotice) {
@@ -815,7 +752,7 @@ export class GeminiNewsProvider implements NewsAIProvider {
 
     const { headline, body: narrative } = extractHeadlineAndBody(
       rawOutput,
-      params.topic.title
+      article.title
     );
 
     return {

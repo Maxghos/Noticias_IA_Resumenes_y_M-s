@@ -266,10 +266,10 @@ export function SettingsView({
             }
           >
             <option value="auto_free">
-              Auto gratis: GDELT (0 tok) + respaldo Gemini
+              Auto gratis: Enfocado en la noticia del feed (0 tok búsqueda)
             </option>
             <option value="gdelt">
-              Solo GDELT (máximo ahorro en Free Tier)
+              Solo medios / feed en vivo (máximo ahorro en Free Tier)
             </option>
             <option value="google_grounding">
               Google Search Grounding directo (requiere cuota Google)
@@ -277,7 +277,7 @@ export function SettingsView({
           </select>
           <span style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
             Tip Free Tier: usar <strong>Flash-Lite</strong> +{' '}
-            <strong>Auto gratis (GDELT)</strong> evita el límite 0 de búsqueda en cuentas nuevas sin tarjeta.
+            <strong>Auto gratis (noticia del feed)</strong> evita el límite 0 de búsqueda en cuentas nuevas sin tarjeta.
           </span>
         </div>
 

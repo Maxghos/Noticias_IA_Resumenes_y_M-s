@@ -43,6 +43,21 @@ export interface Topic {
   preferredLength?: BriefingLength;
 }
 
+export interface NewsArticle {
+  id: string;
+  title: string;
+  excerpt: string;
+  publisher: string;
+  domain: string;
+  url: string;
+  imageUrl?: string;
+  publishedAt: string;
+  publishedYear?: string;
+  category: TopicCategory;
+  feedOrigin: 'rss' | 'gdelt' | 'hn';
+  apa7: string;
+}
+
 export interface VerifiedSource {
   id: string;
   index: number;
@@ -75,6 +90,12 @@ export interface ChatTurn {
 
 export interface Briefing {
   id: string;
+  articleId: string;
+  articleUrl?: string;
+  articleImageUrl?: string;
+  articlePublisher?: string;
+  articlePublishedAt?: string;
+  articleExcerpt?: string;
   topicId: string;
   topicTitle: string;
   angleId: BriefingAngleId;
@@ -87,7 +108,7 @@ export interface Briefing {
   sources: VerifiedSource[];
   searchQueries: string[];
   verifiedWithSearch: boolean;
-  sourceProvider?: 'gdelt' | 'google_search' | 'none' | 'demo';
+  sourceProvider?: 'article' | 'gdelt' | 'google_search' | 'none';
   isDemo?: boolean;
   favorite?: boolean;
   createdAt: string;

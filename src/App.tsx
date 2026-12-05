@@ -1,31 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound } from 'lucide-react';
-import type {
-  AppSettings,
-  AppTab,
-  Briefing,
-  BriefingAngleId,
-  BriefingLength,
-  ChatTurn,
-  Topic,
-  TopicCategory,
-  TopicTint,
-} from './types/models';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiKeyModal } from './components/ApiKeyModal';
+import { BottomNav } from './components/BottomNav';
+import { MiniPlayer } from './components/MiniPlayer';
+import { TopicModal } from './components/TopicModal';
 import { getAngleById } from './data/angles';
 import { rollRandomQuestion } from './data/randomizer';
+import { useAudioPlayer } from './hooks/useAudioPlayer';
+import { usePwaInstall } from './hooks/usePwaInstall';
+import { geminiProvider } from './services/ai/geminiProvider';
+import { audioController } from './services/audio/audioController';
 import {
   buildGroundedSegments,
   buildSegmentsWithPrebuiltSources,
+  extractDomain,
+  formatApa7Reference,
 } from './services/citations';
-import { geminiProvider } from './services/ai/geminiProvider';
-import { AIError } from './services/ai/types';
-import { audioController } from './services/audio/audioController';
-import { useAudioPlayer } from './hooks/useAudioPlayer';
-import { usePwaInstall } from './hooks/usePwaInstall';
+import {
+  articleToVerifiedSource,
+  fetchLiveNewsFeed,
+  type FeedSectionId,
+} from './services/liveFeedService';
 import {
   clearAudioCache,
   deleteBriefing,
-  deleteTopic,
   exportBackupJson,
   getAllBriefings,
   getAllTopics,
@@ -39,50 +36,104 @@ import {
 import {
   loadSettings,
   recordApiUsage,
-  recordCacheHit,
   resetUsageStats,
   saveSettings,
 } from './storage/settings';
-import { getLocalDayKey } from './utils/time';
-import { BottomNav } from './components/BottomNav';
-import { MiniPlayer } from './components/MiniPlayer';
-import { TopicModal } from './components/TopicModal';
-import { ApiKeyModal } from './components/ApiKeyModal';
-import { HomeView } from './views/HomeView';
-import { TopicDetailView } from './views/TopicDetailView';
+import type {
+  AppSettings,
+  AppTab,
+  Briefing,
+  BriefingAngleId,
+  BriefingLength,
+  ChatTurn,
+  NewsArticle,
+  Topic,
+  TopicCategory,
+  TopicTint,
+} from './types/models';
+import { cleanForSpeech } from './utils/sentences';
+import { ArticleDetailView } from './views/ArticleDetailView';
+import { FeedView } from './views/FeedView';
 import { LibraryView } from './views/LibraryView';
 import { SettingsView } from './views/SettingsView';
 
-function makeId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+function reconstructArticleFromBriefing(briefing: Briefing): NewsArticle {
+  const firstSource = briefing.sources[0];
+  const url = briefing.articleUrl || firstSource?.url || 'https://news.google.com/';
+  const domain = firstSource?.domain || extractDomain(url);
+  const publisher =
+    briefing.articlePublisher || firstSource?.publisher || briefing.topicTitle || domain;
+  const publishedAt = briefing.articlePublishedAt || briefing.createdAt;
+  const publishedYear = firstSource?.publishedYear || publishedAt.slice(0, 4);
+  const apa7 =
+    firstSource?.apa7 ||
+    formatApa7Reference({
+      title: briefing.headline,
+      publisher,
+      url,
+      publishedYear,
+      retrievedAt: briefing.createdAt,
+    });
+
+  return {
+    id: briefing.articleId || briefing.id,
+    title: briefing.headline,
+    excerpt:
+      briefing.articleExcerpt ||
+      cleanForSpeech(briefing.rawText).slice(0, 200) ||
+      briefing.headline,
+    publisher,
+    domain,
+    url,
+    imageUrl: briefing.articleImageUrl,
+    publishedAt,
+    publishedYear,
+    category: 'general',
+    feedOrigin: 'rss',
+    apa7,
+  };
 }
 
 export function App() {
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [ready, setReady] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [briefings, setBriefings] = useState<Briefing[]>([]);
-  const [ready, setReady] = useState(false);
-
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [activeTab, setActiveTab] = useState<AppTab>('home');
-  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
-  const [selectedAngle, setSelectedAngle] = useState<BriefingAngleId>('tldr');
-  const [selectedLength, setSelectedLength] = useState<BriefingLength>(
-    settings.defaultLength
-  );
+
+  // Live news feed state (0 tokens)
+  const [feedArticles, setFeedArticles] = useState<NewsArticle[]>([]);
+  const [activeSectionId, setActiveSectionId] = useState<FeedSectionId>('portada');
+  const [activeTopicFilterId, setActiveTopicFilterId] = useState<string | null>(null);
+  const [feedSearchQuery, setFeedSearchQuery] = useState<string>('');
+  const [isLoadingFeed, setIsLoadingFeed] = useState<boolean>(true);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [feedFromCache, setFeedFromCache] = useState<boolean>(false);
+  const feedRequestSeqRef = useRef(0);
+
+  // Selected article detail state
+  const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(null);
   const [selectedBriefingId, setSelectedBriefingId] = useState<string | null>(null);
-  const [randomQuestion, setRandomQuestion] = useState<string>('');
-
+  const [selectedAngleId, setSelectedAngleId] = useState<BriefingAngleId>('tldr');
+  const [selectedLength, setSelectedLength] = useState<BriefingLength>(() =>
+    loadSettings().defaultLength
+  );
+  const [currentRandomQuestion, setCurrentRandomQuestion] = useState<string>(() =>
+    rollRandomQuestion('general')
+  );
+  const [highlightedSourceIndex, setHighlightedSourceIndex] = useState<number | null>(
+    null
+  );
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null);
+  const [generationError, setGenerationError] = useState<string | null>(null);
   const [isSendingChat, setIsSendingChat] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [errorHint, setErrorHint] = useState<string | null>(null);
-  const [errorRawDetail, setErrorRawDetail] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
-  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [directChatByArticleId, setDirectChatByArticleId] = useState<
+    Record<string, ChatTurn[]>
+  >({});
 
+  // Modals
   const [topicModalOpen, setTopicModalOpen] = useState(false);
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null);
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
@@ -90,404 +141,229 @@ export function App() {
   const player = useAudioPlayer();
   const { canInstall, promptInstall } = usePwaInstall();
 
+  // Apply theme & audio defaults
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
   }, [settings.theme]);
 
   useEffect(() => {
     audioController.setNativeVoiceURI(settings.nativeVoiceURI);
-  }, [settings.nativeVoiceURI]);
+    audioController.setRate(settings.speechRate);
+  }, [settings.nativeVoiceURI, settings.speechRate]);
+
+  const loadLiveFeed = useCallback(
+    async (opts: {
+      sectionId?: FeedSectionId;
+      query?: string;
+      category?: TopicCategory;
+      forceRefresh?: boolean;
+    }) => {
+      const seq = ++feedRequestSeqRef.current;
+      setIsLoadingFeed(true);
+      setFeedError(null);
+      try {
+        const result = await fetchLiveNewsFeed({
+          sectionId: opts.sectionId ?? 'portada',
+          query: opts.query,
+          category: opts.category,
+          forceRefresh: opts.forceRefresh,
+        });
+        if (seq !== feedRequestSeqRef.current) return;
+        setFeedArticles(result.articles);
+        setFeedFromCache(result.fromCache);
+      } catch (err) {
+        if (seq !== feedRequestSeqRef.current) return;
+        setFeedError(
+          err instanceof Error
+            ? err.message
+            : 'No pudimos conectar con los medios en vivo. Revisa tu conexión.'
+        );
+      } finally {
+        if (seq === feedRequestSeqRef.current) {
+          setIsLoadingFeed(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    let active = true;
-    initDatabase().then((res) => {
-      if (!active) return;
-      setTopics(res.topics);
-      setBriefings(res.briefings);
+    let cancelled = false;
+    (async () => {
+      await initDatabase();
+      const [loadedTopics, loadedBriefings] = await Promise.all([
+        getAllTopics(),
+        getAllBriefings(),
+      ]);
+      if (cancelled) return;
+      setTopics(loadedTopics);
+      setBriefings(loadedBriefings);
       setReady(true);
-    });
+      void loadLiveFeed({ sectionId: 'portada' });
+    })();
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, []);
+  }, [loadLiveFeed]);
 
-  const selectedTopic = useMemo(
-    () => topics.find((t) => t.id === selectedTopicId) ?? null,
-    [topics, selectedTopicId]
-  );
+  // Index latest briefing per articleId (and fallback URL match)
+  const briefingsByArticleId = useMemo(() => {
+    const map: Record<string, Briefing> = {};
+    const sorted = [...briefings].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    for (const b of sorted) {
+      if (b.articleId && !map[b.articleId]) {
+        map[b.articleId] = b;
+      }
+    }
+    return map;
+  }, [briefings]);
 
-  const findCachedBriefing = useCallback(
-    (
-      topicId: string,
-      angleId: BriefingAngleId,
-      length: BriefingLength,
-      customPrompt?: string
-    ): Briefing | null => {
-      const todayKey = getLocalDayKey();
-      const matching = briefings.filter(
-        (b) =>
-          b.topicId === topicId &&
-          b.angleId === angleId &&
-          b.length === length &&
-          (!customPrompt || b.customPrompt === customPrompt)
-      );
-      if (!matching.length) return null;
-
-      // Prefer today's live briefing, then demo briefing if no API key, then newest
-      const todayLive = matching.find(
-        (b) => !b.isDemo && getLocalDayKey(new Date(b.createdAt)) === todayKey
-      );
-      if (todayLive) return todayLive;
-
-      const anyLive = matching.find((b) => !b.isDemo);
-      if (anyLive && !settings.apiKey) return anyLive;
-
-      const demo = matching.find((b) => b.isDemo);
-      if (demo && !settings.apiKey) return demo;
-
-      return matching[0];
-    },
-    [briefings, settings.apiKey]
-  );
-
-  const activeBriefing = useMemo(() => {
-    if (!selectedTopic) return null;
+  const activeArticleBriefing = useMemo(() => {
+    if (!selectedArticle) return null;
     if (selectedBriefingId) {
-      const exact = briefings.find(
-        (b) => b.id === selectedBriefingId && b.topicId === selectedTopic.id
-      );
+      const exact = briefings.find((b) => b.id === selectedBriefingId);
       if (exact) return exact;
     }
     return (
-      findCachedBriefing(selectedTopic.id, selectedAngle, selectedLength) ??
-      briefings.find(
-        (b) => b.topicId === selectedTopic.id && b.angleId === selectedAngle
-      ) ??
-      briefings.find((b) => b.topicId === selectedTopic.id) ??
+      briefingsByArticleId[selectedArticle.id] ??
+      briefings.find((b) => b.articleUrl === selectedArticle.url) ??
       null
     );
-  }, [
-    selectedTopic,
-    selectedBriefingId,
-    briefings,
-    findCachedBriefing,
-    selectedAngle,
-    selectedLength,
-  ]);
+  }, [selectedArticle, selectedBriefingId, briefings, briefingsByArticleId]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => saveSettings({ ...prev, ...patch }));
   }, []);
 
-  const runLiveBriefing = useCallback(
-    async (
-      topic: Topic,
-      angleId: BriefingAngleId,
-      length: BriefingLength,
-      customQuestion?: string,
-      overrideUseWebSearch?: boolean
-    ) => {
-      setErrorMsg(null);
-      setErrorHint(null);
-      setErrorRawDetail(null);
-      setNoticeMsg(null);
+  const handleSaveApiKey = (apiKey: string, detectedModelId?: string) => {
+    updateSettings({
+      apiKey,
+      ...(detectedModelId ? { modelId: detectedModelId } : {}),
+    });
+  };
 
-      if (!settings.apiKey.trim()) {
-        setApiKeyModalOpen(true);
-        return;
-      }
+  const handleSelectSection = (sectionId: FeedSectionId) => {
+    setActiveSectionId(sectionId);
+    setActiveTopicFilterId(null);
+    setFeedSearchQuery('');
+    void loadLiveFeed({ sectionId });
+  };
 
-      const useSearch = overrideUseWebSearch ?? settings.useWebSearch;
-      setIsGenerating(true);
-      try {
-        const result = await geminiProvider.generateBriefing({
-          apiKey: settings.apiKey,
-          modelId: settings.modelId,
-          topic,
-          angleId,
-          length,
-          useWebSearch: useSearch,
-          searchMode: settings.searchMode,
-          customQuestion,
-        });
+  const handleSelectTopicFilter = (topic: Topic) => {
+    if (activeTopicFilterId === topic.id) {
+      setActiveTopicFilterId(null);
+      setFeedSearchQuery('');
+      void loadLiveFeed({ sectionId: activeSectionId });
+      return;
+    }
+    setActiveTopicFilterId(topic.id);
+    setFeedSearchQuery('');
+    void loadLiveFeed({
+      sectionId: activeSectionId,
+      query: topic.subtitle ? `${topic.title} ${topic.subtitle}` : topic.title,
+      category: topic.category,
+    });
+  };
 
-        const nowIso = new Date().toISOString();
-        const grounded = result.prebuiltSources
-          ? buildSegmentsWithPrebuiltSources(
-              result.rawText,
-              result.prebuiltSources,
-              result.searchQueries ?? []
-            )
-          : buildGroundedSegments(
-              result.rawText,
-              result.groundingMetadata,
-              nowIso
-            );
-        const angle = getAngleById(angleId);
+  const handleSearchSubmit = (q: string) => {
+    const trimmed = q.trim();
+    if (!trimmed) {
+      setActiveTopicFilterId(null);
+      void loadLiveFeed({ sectionId: activeSectionId });
+      return;
+    }
+    setActiveTopicFilterId(null);
+    void loadLiveFeed({
+      sectionId: activeSectionId,
+      query: trimmed,
+    });
+  };
 
-        const newBriefing: Briefing = {
-          id: makeId('brief'),
-          topicId: topic.id,
-          topicTitle: topic.title,
-          angleId,
-          angleLabel: `${angle.emoji} ${angle.label}`,
-          customPrompt: angleId === 'random' ? customQuestion : undefined,
-          length,
-          headline: result.headline,
-          rawText: result.rawText,
-          segments: grounded.segments,
-          sources: grounded.sources,
-          searchQueries: grounded.searchQueries,
-          verifiedWithSearch: grounded.verifiedWithSearch,
-          sourceProvider:
-            result.sourceProvider ?? (useSearch ? 'google_search' : 'none'),
-          isDemo: false,
-          favorite: false,
-          createdAt: nowIso,
-          dateWindowLabel: result.dateWindowLabel,
-          modelUsed: result.modelUsed,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-          hasHdAudio: false,
-          chat: [],
-        };
-
-        await saveBriefing(newBriefing);
-
-        const updatedTopic: Topic = {
-          ...topic,
-          lastCheckedAt: nowIso,
-          preferredLength: length,
-          recentRandomQuestions:
-            angleId === 'random' && customQuestion
-              ? [...topic.recentRandomQuestions, customQuestion].slice(-8)
-              : topic.recentRandomQuestions,
-        };
-        await saveTopic(updatedTopic);
-
-        const [nextBriefings, nextTopics] = await Promise.all([
-          getAllBriefings(),
-          getAllTopics(),
-        ]);
-        setBriefings(nextBriefings);
-        setTopics(nextTopics);
-        setSelectedBriefingId(newBriefing.id);
-
-        if (result.fallbackNotice) {
-          setNoticeMsg(result.fallbackNotice);
-        }
-
-        setSettings((prev) => {
-          const withUsage = recordApiUsage(prev, {
-            inputTokens: result.inputTokens,
-            outputTokens: result.outputTokens,
-            usedSearch: result.sourceProvider === 'google_search',
-          });
-          if (result.modelUsed && result.modelUsed !== prev.modelId) {
-            return saveSettings({ ...withUsage, modelId: result.modelUsed });
-          }
-          return withUsage;
-        });
-      } catch (err) {
-        if (err instanceof AIError) {
-          setErrorMsg(err.message);
-          setErrorHint(err.recoverableHint ?? null);
-          setErrorRawDetail(err.rawDetail ?? null);
-        } else {
-          setErrorMsg('Ocurrió un problema inesperado al consultar Gemini.');
-          setErrorHint(null);
-          setErrorRawDetail(null);
-        }
-      } finally {
-        setIsGenerating(false);
-      }
-    },
-    [settings.apiKey, settings.modelId, settings.useWebSearch, settings.searchMode]
-  );
-
-  const openTopic = useCallback(
-    (
-      topic: Topic,
-      initialAngle?: BriefingAngleId,
-      triggerFetchIfMissing = false
-    ) => {
-      const existingForTopic = briefings.filter((b) => b.topicId === topic.id);
-      const fallbackAngle = existingForTopic[0]?.angleId ?? 'tldr';
-      const angle = initialAngle ?? fallbackAngle;
-      const len = topic.preferredLength ?? settings.defaultLength;
-
-      setSelectedTopicId(topic.id);
-      setSelectedAngle(angle);
-      setSelectedLength(len);
-      setErrorMsg(null);
-      setErrorHint(null);
-      setErrorRawDetail(null);
-      setChatError(null);
-      setNoticeMsg(null);
-
-      let rolled = '';
-      if (angle === 'random') {
-        rolled = rollRandomQuestion(topic.category, topic.recentRandomQuestions);
-        setRandomQuestion(rolled);
-      }
-
-      const cached =
-        angle === 'random'
-          ? null
-          : findCachedBriefing(topic.id, angle, len) ??
-            existingForTopic.find((b) => b.angleId === angle) ??
-            null;
-
-      if (cached) {
-        setSelectedBriefingId(cached.id);
-        if (triggerFetchIfMissing && !cached.isDemo) {
-          setSettings((prev) => recordCacheHit(prev));
-        }
-        return;
-      }
-
-      setSelectedBriefingId(null);
-
-      if (triggerFetchIfMissing) {
-        if (settings.apiKey.trim()) {
-          void runLiveBriefing(
-            topic,
-            angle,
-            len,
-            angle === 'random' ? rolled : undefined
-          );
-        } else {
-          const anyDemo = existingForTopic[0] ?? null;
-          if (anyDemo) {
-            setSelectedBriefingId(anyDemo.id);
-          }
-        }
-      }
-    },
-    [briefings, settings.defaultLength, settings.apiKey, findCachedBriefing, runLiveBriefing]
-  );
-
-  const handleSelectAngle = useCallback(
-    (angleId: BriefingAngleId, forceRefresh = false) => {
-      if (!selectedTopic) return;
-      setSelectedAngle(angleId);
-      setErrorMsg(null);
-      setErrorHint(null);
-      setErrorRawDetail(null);
-      setChatError(null);
-      setNoticeMsg(null);
-
-      if (angleId === 'random' && !forceRefresh) {
-        const nextQ = rollRandomQuestion(
-          selectedTopic.category,
-          selectedTopic.recentRandomQuestions
-        );
-        setRandomQuestion(nextQ);
-        setSelectedBriefingId(null);
-        return;
-      }
-
-      if (!forceRefresh) {
-        const todayKey = getLocalDayKey();
-        const cached = briefings.find(
-          (b) =>
-            b.topicId === selectedTopic.id &&
-            b.angleId === angleId &&
-            b.length === selectedLength &&
-            (b.isDemo || getLocalDayKey(new Date(b.createdAt)) === todayKey)
-        );
-        if (cached) {
-          setSelectedBriefingId(cached.id);
-          setSettings((prev) => recordCacheHit(prev));
-          return;
-        }
-      }
-
-      if (settings.apiKey.trim()) {
-        void runLiveBriefing(
-          selectedTopic,
-          angleId,
-          selectedLength,
-          angleId === 'random' ? randomQuestion : undefined
-        );
-      } else {
-        const anyMatching = briefings.find(
-          (b) => b.topicId === selectedTopic.id && b.angleId === angleId
-        );
-        setSelectedBriefingId(anyMatching?.id ?? null);
-      }
-    },
-    [
-      selectedTopic,
-      briefings,
-      selectedLength,
-      settings.apiKey,
-      randomQuestion,
-      runLiveBriefing,
-    ]
-  );
-
-  const handleChangeLength = useCallback(
-    (len: BriefingLength) => {
-      setSelectedLength(len);
-      if (!selectedTopic) return;
-
-      const todayKey = getLocalDayKey();
-      const cached = briefings.find(
-        (b) =>
-          b.topicId === selectedTopic.id &&
-          b.angleId === selectedAngle &&
-          b.length === len &&
-          (b.isDemo || getLocalDayKey(new Date(b.createdAt)) === todayKey)
-      );
-
-      if (cached) {
-        setSelectedBriefingId(cached.id);
-        setSettings((prev) => recordCacheHit(prev));
-      } else if (settings.apiKey.trim()) {
-        void runLiveBriefing(
-          selectedTopic,
-          selectedAngle,
-          len,
-          selectedAngle === 'random' ? randomQuestion : undefined
-        );
-      }
-    },
-    [
-      selectedTopic,
-      briefings,
-      selectedAngle,
-      settings.apiKey,
-      randomQuestion,
-      runLiveBriefing,
-    ]
-  );
-
-  const handlePlayNative = useCallback(
-    (briefing: Briefing, startIndex = 0) => {
-      audioController.playNative({
-        briefingId: briefing.id,
-        briefingTitle: briefing.headline,
-        topicTitle: briefing.topicTitle,
-        segments: briefing.segments,
-        startIndex,
-        rate: settings.speechRate,
-        voiceURI: settings.nativeVoiceURI,
+  const handleRefreshFeed = () => {
+    const trimmedSearch = feedSearchQuery.trim();
+    const activeTopic = topics.find((t) => t.id === activeTopicFilterId) ?? null;
+    if (trimmedSearch) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        query: trimmedSearch,
+        forceRefresh: true,
       });
-    },
-    [settings.speechRate, settings.nativeVoiceURI]
-  );
+    } else if (activeTopic) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        query: activeTopic.subtitle
+          ? `${activeTopic.title} ${activeTopic.subtitle}`
+          : activeTopic.title,
+        category: activeTopic.category,
+        forceRefresh: true,
+      });
+    } else {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        forceRefresh: true,
+      });
+    }
+  };
 
-  const handlePlayHd = useCallback(
-    async (briefing: Briefing) => {
-      const cached = await getCachedAudio(briefing.id);
+  const handleOpenArticle = (article: NewsArticle) => {
+    const existing =
+      briefingsByArticleId[article.id] ??
+      briefings.find((b) => b.articleUrl === article.url) ??
+      null;
+    setSelectedArticle(article);
+    setSelectedBriefingId(existing?.id ?? null);
+    setSelectedAngleId(existing?.angleId ?? 'tldr');
+    setSelectedLength(existing?.length ?? settings.defaultLength);
+    setCurrentRandomQuestion(rollRandomQuestion(article.category));
+    setHighlightedSourceIndex(null);
+    setGenerationError(null);
+    setGenerationNotice(null);
+    setChatError(null);
+    setActiveTab('home');
+  };
+
+  const handleSelectAngle = (angleId: BriefingAngleId) => {
+    setSelectedAngleId(angleId);
+    if (angleId === 'random' && selectedArticle) {
+      setCurrentRandomQuestion(rollRandomQuestion(selectedArticle.category));
+    }
+  };
+
+  const handleRollRandomQuestion = () => {
+    if (!selectedArticle) return;
+    setCurrentRandomQuestion((prev) =>
+      rollRandomQuestion(selectedArticle.category, prev ? [prev] : [])
+    );
+  };
+
+  const handlePlayNative = (target: Briefing, startIndex = 0) => {
+    audioController.playNative({
+      briefingId: target.id,
+      briefingTitle: target.headline,
+      topicTitle: target.topicTitle,
+      segments: target.segments,
+      startIndex,
+      rate: settings.speechRate,
+      voiceURI: settings.nativeVoiceURI,
+    });
+  };
+
+  const handlePlayHd = async (target: Briefing) => {
+    if (target.id.startsWith('direct-')) {
+      handlePlayNative(target, 0);
+      return;
+    }
+
+    try {
+      const cached = await getCachedAudio(target.id);
       if (cached?.blob) {
-        setSettings((prev) => recordCacheHit(prev));
         audioController.playHdBlob({
-          briefingId: briefing.id,
-          briefingTitle: briefing.headline,
-          topicTitle: briefing.topicTitle,
-          segments: briefing.segments,
+          briefingId: target.id,
+          briefingTitle: target.headline,
+          topicTitle: target.topicTitle,
+          segments: target.segments,
           blob: cached.blob,
           rate: settings.speechRate,
         });
@@ -496,145 +372,312 @@ export function App() {
 
       if (!settings.apiKey.trim()) {
         setApiKeyModalOpen(true);
+        audioController.setError(
+          'Conecta tu API Key de Gemini para generar audio HD con pantalla bloqueada.'
+        );
         return;
       }
 
       audioController.setLoadingHd(true);
-      try {
-        const res = await geminiProvider.generateSpeech(
-          settings.apiKey,
-          briefing.segments.map((s) => s.spokenText).join(' '),
-          settings.ttsVoice,
-          settings.ttsModelId
-        );
+      const speechText = target.segments.map((s) => s.spokenText).join(' ');
+      const tts = await geminiProvider.generateSpeech(
+        settings.apiKey,
+        speechText || cleanForSpeech(target.rawText),
+        settings.ttsVoice,
+        settings.ttsModelId
+      );
 
-        await saveCachedAudio({
-          briefingId: briefing.id,
-          blob: res.blob,
-          mimeType: res.mimeType,
-          createdAt: new Date().toISOString(),
-        });
+      await saveCachedAudio({
+        briefingId: target.id,
+        blob: tts.blob,
+        mimeType: tts.mimeType,
+        createdAt: new Date().toISOString(),
+      });
 
-        const updatedBriefing: Briefing = { ...briefing, hasHdAudio: true };
-        await saveBriefing(updatedBriefing);
-        setBriefings((prev) =>
-          prev.map((b) => (b.id === updatedBriefing.id ? updatedBriefing : b))
-        );
+      const updatedTarget: Briefing = { ...target, hasHdAudio: true };
+      await saveBriefing(updatedTarget);
+      setBriefings((prev) =>
+        prev.map((b) => (b.id === updatedTarget.id ? updatedTarget : b))
+      );
 
-        setSettings((prev) =>
-          recordApiUsage(prev, {
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            usedSearch: false,
-          })
-        );
+      setSettings((prev) =>
+        recordApiUsage(prev, {
+          inputTokens: tts.inputTokens,
+          outputTokens: tts.outputTokens,
+          usedSearch: false,
+        })
+      );
 
-        audioController.playHdBlob({
-          briefingId: updatedBriefing.id,
-          briefingTitle: updatedBriefing.headline,
-          topicTitle: updatedBriefing.topicTitle,
-          segments: updatedBriefing.segments,
-          blob: res.blob,
-          rate: settings.speechRate,
-        });
-      } catch (err) {
-        audioController.setError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo generar la nota de voz HD.'
+      audioController.playHdBlob({
+        briefingId: updatedTarget.id,
+        briefingTitle: updatedTarget.headline,
+        topicTitle: updatedTarget.topicTitle,
+        segments: updatedTarget.segments,
+        blob: tts.blob,
+        rate: settings.speechRate,
+      });
+    } catch (err) {
+      audioController.setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar el audio HD; usa Voz celular (0 tokens).'
+      );
+    }
+  };
+
+  const handleSelectSegment = (target: Briefing, index: number) => {
+    if (player.briefingId === target.id && player.mode === 'gemini_tts') {
+      const ratio = index / Math.max(1, target.segments.length);
+      audioController.seekToRatio(ratio);
+      return;
+    }
+    handlePlayNative(target, index);
+  };
+
+  const handleGenerateBriefing = async () => {
+    if (!selectedArticle) return;
+    if (!settings.apiKey.trim()) {
+      setGenerationError('Conecta tu API Key gratuita de Gemini para analizar esta noticia.');
+      setApiKeyModalOpen(true);
+      return;
+    }
+
+    setIsGenerating(true);
+    setGenerationError(null);
+    setGenerationNotice(null);
+
+    try {
+      const res = await geminiProvider.generateBriefing({
+        apiKey: settings.apiKey,
+        modelId: settings.modelId,
+        article: selectedArticle,
+        angleId: selectedAngleId,
+        length: selectedLength,
+        useWebSearch: settings.useWebSearch,
+        searchMode: settings.searchMode,
+        customQuestion:
+          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
+      });
+
+      const fallbackSource = articleToVerifiedSource(selectedArticle, 1);
+      let built = res.groundingMetadata
+        ? buildGroundedSegments(res.rawText, res.groundingMetadata)
+        : buildSegmentsWithPrebuiltSources(
+            res.rawText,
+            res.prebuiltSources?.length ? res.prebuiltSources : [fallbackSource],
+            res.searchQueries ?? [selectedArticle.url]
+          );
+
+      if (built.sources.length === 0) {
+        built = buildSegmentsWithPrebuiltSources(
+          res.rawText,
+          [fallbackSource],
+          [selectedArticle.url]
         );
       }
-    },
-    [settings.apiKey, settings.ttsVoice, settings.ttsModelId, settings.speechRate]
-  );
 
-  const handleSendChat = useCallback(
-    async (question: string, useWebSearch: boolean) => {
-      if (!activeBriefing) return;
-      if (!settings.apiKey.trim()) {
-        setApiKeyModalOpen(true);
-        return;
+      const angleDef = getAngleById(selectedAngleId);
+      const existingChat =
+        activeArticleBriefing?.chat ?? directChatByArticleId[selectedArticle.id] ?? [];
+
+      const newBriefing: Briefing = {
+        id: `brief-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        articleId: selectedArticle.id,
+        articleUrl: selectedArticle.url,
+        articleImageUrl: selectedArticle.imageUrl,
+        articlePublisher: selectedArticle.publisher,
+        articlePublishedAt: selectedArticle.publishedAt,
+        articleExcerpt: selectedArticle.excerpt,
+        topicId: `article-${selectedArticle.id}`,
+        topicTitle: selectedArticle.publisher,
+        angleId: selectedAngleId,
+        angleLabel: angleDef.label,
+        customPrompt:
+          selectedAngleId === 'random' ? currentRandomQuestion : undefined,
+        length: selectedLength,
+        headline: res.headline,
+        rawText: res.rawText,
+        segments: built.segments,
+        sources: built.sources,
+        searchQueries: built.searchQueries,
+        verifiedWithSearch: built.verifiedWithSearch,
+        sourceProvider: res.sourceProvider ?? 'article',
+        favorite: activeArticleBriefing?.favorite ?? false,
+        createdAt: new Date().toISOString(),
+        dateWindowLabel: res.dateWindowLabel,
+        modelUsed: res.modelUsed,
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+        chat: existingChat,
+      };
+
+      await saveBriefing(newBriefing);
+      setBriefings((prev) => [newBriefing, ...prev]);
+      setSelectedBriefingId(newBriefing.id);
+      if (res.fallbackNotice) {
+        setGenerationNotice(res.fallbackNotice);
       }
 
-      setIsSendingChat(true);
-      setChatError(null);
+      setSettings((prev) =>
+        recordApiUsage(prev, {
+          inputTokens: res.inputTokens,
+          outputTokens: res.outputTokens,
+          usedSearch: res.sourceProvider === 'google_search',
+        })
+      );
 
-      const previousHistory = activeBriefing.chat;
-      const userTurn: ChatTurn = {
-        id: makeId('turn'),
-        role: 'user',
-        text: question,
-        usedWebSearch: useWebSearch,
+      handlePlayNative(newBriefing, 0);
+    } catch (err) {
+      setGenerationError(
+        err instanceof Error
+          ? err.message
+          : 'Ocurrió un error al analizar esta noticia con Gemini.'
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleSendChat = async (question: string, useWebSearch: boolean) => {
+    if (!selectedArticle) return;
+    if (!settings.apiKey.trim()) {
+      setChatError('Conecta tu API Key gratuita de Gemini para preguntar sobre esta noticia.');
+      setApiKeyModalOpen(true);
+      return;
+    }
+
+    const articleSource = articleToVerifiedSource(selectedArticle, 1);
+    const currentHistory =
+      activeArticleBriefing?.chat ?? directChatByArticleId[selectedArticle.id] ?? [];
+
+    const userTurn: ChatTurn = {
+      id: `turn-u-${Date.now()}`,
+      role: 'user',
+      text: question,
+      usedWebSearch: useWebSearch,
+      createdAt: new Date().toISOString(),
+    };
+
+    const optimisticHistory = [...currentHistory, userTurn];
+    if (activeArticleBriefing) {
+      const updated = { ...activeArticleBriefing, chat: optimisticHistory };
+      setBriefings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    } else {
+      setDirectChatByArticleId((prev) => ({
+        ...prev,
+        [selectedArticle.id]: optimisticHistory,
+      }));
+    }
+
+    setIsSendingChat(true);
+    setChatError(null);
+
+    try {
+      const result = await geminiProvider.askFollowUp({
+        apiKey: settings.apiKey,
+        modelId: settings.modelId,
+        topicTitle: selectedArticle.publisher,
+        briefingHeadline: activeArticleBriefing?.headline ?? selectedArticle.title,
+        briefingText:
+          activeArticleBriefing?.rawText ??
+          `${selectedArticle.title}. ${selectedArticle.excerpt}`,
+        briefingSources:
+          activeArticleBriefing?.sources.length
+            ? activeArticleBriefing.sources
+            : [articleSource],
+        history: currentHistory,
+        question,
+        useWebSearch,
+      });
+
+      const assistantTurn: ChatTurn = {
+        id: `turn-a-${Date.now()}`,
+        role: 'assistant',
+        text: result.text,
+        usedWebSearch: result.usedWebSearch,
+        sources: result.sources,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
         createdAt: new Date().toISOString(),
       };
 
-      const withUser: Briefing = {
-        ...activeBriefing,
-        chat: [...previousHistory, userTurn],
-      };
-      await saveBriefing(withUser);
-      setBriefings((prev) =>
-        prev.map((b) => (b.id === withUser.id ? withUser : b))
-      );
-
-      try {
-        const res = await geminiProvider.askFollowUp({
-          apiKey: settings.apiKey,
-          modelId: settings.modelId,
-          topicTitle: activeBriefing.topicTitle,
-          briefingHeadline: activeBriefing.headline,
-          briefingText: activeBriefing.rawText,
-          briefingSources: activeBriefing.sources,
-          history: previousHistory,
-          question,
-          useWebSearch,
-        });
-
-        const assistantTurn: ChatTurn = {
-          id: makeId('turn'),
-          role: 'assistant',
-          text: res.text,
-          usedWebSearch: res.usedWebSearch,
-          sources: res.sources,
-          inputTokens: res.inputTokens,
-          outputTokens: res.outputTokens,
-          createdAt: new Date().toISOString(),
-        };
-
-        const updated: Briefing = {
-          ...withUser,
-          chat: [...withUser.chat, assistantTurn],
-        };
+      const finalHistory = [...optimisticHistory, assistantTurn];
+      if (activeArticleBriefing) {
+        const updated: Briefing = { ...activeArticleBriefing, chat: finalHistory };
         await saveBriefing(updated);
-        setBriefings((prev) =>
-          prev.map((b) => (b.id === updated.id ? updated : b))
-        );
-
-        setSettings((prev) =>
-          recordApiUsage(prev, {
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            usedSearch: res.usedWebSearch,
-          })
-        );
-      } catch (err) {
-        // Restore briefing without the failed dangling user message
-        await saveBriefing(activeBriefing);
-        setBriefings((prev) =>
-          prev.map((b) => (b.id === activeBriefing.id ? activeBriefing : b))
-        );
-
-        if (err instanceof AIError) {
-          setChatError(err.message);
-        } else {
-          setChatError('No se pudo responder la pregunta.');
-        }
-      } finally {
-        setIsSendingChat(false);
+        setBriefings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      } else {
+        setDirectChatByArticleId((prev) => ({
+          ...prev,
+          [selectedArticle.id]: finalHistory,
+        }));
       }
-    },
-    [activeBriefing, settings.apiKey, settings.modelId]
-  );
+
+      setSettings((prev) =>
+        recordApiUsage(prev, {
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          usedSearch: result.usedWebSearch,
+        })
+      );
+    } catch (err) {
+      setChatError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo responder la pregunta sobre esta noticia.'
+      );
+    } finally {
+      setIsSendingChat(false);
+    }
+  };
+
+  const handleToggleFavorite = async (briefing: Briefing) => {
+    const updated: Briefing = { ...briefing, favorite: !briefing.favorite };
+    await saveBriefing(updated);
+    setBriefings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  };
+
+  const handleDeleteBriefing = async (briefingId: string) => {
+    await deleteBriefing(briefingId);
+    setBriefings((prev) => prev.filter((b) => b.id !== briefingId));
+    if (selectedBriefingId === briefingId) {
+      setSelectedBriefingId(null);
+    }
+    if (player.briefingId === briefingId) {
+      audioController.stop();
+    }
+  };
+
+  const handleOpenBriefingFromLibrary = (briefing: Briefing) => {
+    const matchingLive = feedArticles.find(
+      (a) => a.id === briefing.articleId || a.url === briefing.articleUrl
+    );
+    const article = matchingLive ?? reconstructArticleFromBriefing(briefing);
+    setSelectedArticle(article);
+    setSelectedBriefingId(briefing.id);
+    setSelectedAngleId(briefing.angleId);
+    setSelectedLength(briefing.length);
+    setHighlightedSourceIndex(null);
+    setGenerationError(null);
+    setGenerationNotice(null);
+    setChatError(null);
+    setActiveTab('home');
+  };
+
+  const handleOpenBriefingFromMiniPlayer = (briefingId: string) => {
+    if (briefingId.startsWith('direct-')) {
+      const artId = briefingId.replace(/^direct-/, '');
+      const liveArt = feedArticles.find((a) => a.id === artId);
+      if (liveArt) {
+        handleOpenArticle(liveArt);
+      }
+      return;
+    }
+    const found = briefings.find((b) => b.id === briefingId);
+    if (found) {
+      handleOpenBriefingFromLibrary(found);
+    }
+  };
 
   const handleSaveTopic = async (data: {
     id?: string;
@@ -655,7 +698,7 @@ export function App() {
           pinned: data.pinned,
         }
       : {
-          id: makeId('topic'),
+          id: `topic-${Date.now()}`,
           title: data.title,
           subtitle: data.subtitle || undefined,
           category: data.category,
@@ -663,65 +706,21 @@ export function App() {
           pinned: data.pinned,
           createdAt: new Date().toISOString(),
           recentRandomQuestions: [],
-          preferredLength: settings.defaultLength,
         };
 
     await saveTopic(topic);
-    const all = await getAllTopics();
-    setTopics(all);
-  };
-
-  const handleTogglePin = async (topic: Topic) => {
-    await saveTopic({ ...topic, pinned: !topic.pinned });
-    setTopics(await getAllTopics());
-  };
-
-  const handleDeleteTopic = async (topicId: string) => {
-    await deleteTopic(topicId);
-    const updatedTopics = await getAllTopics();
-    setTopics(updatedTopics);
-    setSelectedTopicId(null);
-    setSelectedBriefingId(null);
-  };
-
-  const handleToggleFavorite = async (briefing: Briefing) => {
-    const updated: Briefing = { ...briefing, favorite: !briefing.favorite };
-    await saveBriefing(updated);
-    setBriefings((prev) =>
-      prev.map((b) => (b.id === updated.id ? updated : b))
+    setTopics((prev) =>
+      existing
+        ? prev.map((t) => (t.id === topic.id ? topic : t))
+        : [topic, ...prev]
     );
-  };
-
-  const handleDeleteBriefing = async (briefingId: string) => {
-    if (player.briefingId === briefingId) {
-      audioController.stop();
-    }
-    await deleteBriefing(briefingId);
-    setBriefings(await getAllBriefings());
-    if (selectedBriefingId === briefingId) {
-      setSelectedBriefingId(null);
-    }
-  };
-
-  const handleOpenBriefingFromAnywhere = (briefing: Briefing) => {
-    const t = topics.find((item) => item.id === briefing.topicId);
-    setActiveTab('home');
-    if (t) {
-      setSelectedTopicId(t.id);
-    }
-    setSelectedAngle(briefing.angleId);
-    setSelectedLength(briefing.length);
-    setSelectedBriefingId(briefing.id);
-    if (briefing.customPrompt) {
-      setRandomQuestion(briefing.customPrompt);
-    }
-  };
-
-  const handleOpenMiniPlayerBriefing = (briefingId: string) => {
-    const found = briefings.find((b) => b.id === briefingId);
-    if (found) {
-      handleOpenBriefingFromAnywhere(found);
-    }
+    setActiveTopicFilterId(topic.id);
+    setFeedSearchQuery('');
+    void loadLiveFeed({
+      sectionId: activeSectionId,
+      query: topic.subtitle ? `${topic.title} ${topic.subtitle}` : topic.title,
+      category: topic.category,
+    });
   };
 
   const handleExportBackup = async () => {
@@ -730,192 +729,140 @@ export function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `quicknewsnow-respaldo-${getLocalDayKey()}.json`;
+    a.download = `quicknewsnow-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handleImportBackup = async (jsonText: string) => {
     const res = await importBackupJson(jsonText);
-    const [nextTopics, nextBriefings] = await Promise.all([
+    const [loadedTopics, loadedBriefings] = await Promise.all([
       getAllTopics(),
       getAllBriefings(),
     ]);
-    setTopics(nextTopics);
-    setBriefings(nextBriefings);
+    setTopics(loadedTopics);
+    setBriefings(loadedBriefings);
     return res;
   };
 
+  const handleSelectCitation = (citationIndex: number) => {
+    setHighlightedSourceIndex(citationIndex);
+    const el = document.getElementById(`source-card-${citationIndex}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
   const hasApiKey = Boolean(settings.apiKey.trim());
-  const isDetailOpen = activeTab === 'home' && selectedTopic !== null;
+  const showingArticleDetail = activeTab === 'home' && selectedArticle !== null;
 
   return (
     <div className="app-outer">
       <div className={`app-shell ${player.briefingId ? 'has-miniplayer' : ''}`}>
-        {!isDetailOpen && (
-          <header className="app-header">
-            <div className="brand-lockup">
-              <img
-                src="./favicon.svg"
-                alt="QuickNewsNow"
-                className="brand-mark"
-              />
-              <div>
-                <h1 className="brand-title">QuickNewsNow</h1>
-                <p className="brand-sub">Audio al grano en 1 toque</p>
-              </div>
-            </div>
-
-            <div className="header-actions">
-              <button
-                id="header-apikey-pill"
-                type="button"
-                className={`status-pill ${hasApiKey ? 'is-connected' : 'is-demo'}`}
-                onClick={() => setApiKeyModalOpen(true)}
-              >
-                <KeyRound size={13} />
-                <span>{hasApiKey ? 'BYOK Activa' : 'Modo Demo'}</span>
-              </button>
-            </div>
-          </header>
+        {!ready ? (
+          <div className="page-content">
+            <div className="skeleton" style={{ height: 140, borderRadius: 24 }} />
+            <div className="skeleton" style={{ height: 220, borderRadius: 22 }} />
+          </div>
+        ) : showingArticleDetail && selectedArticle ? (
+          <ArticleDetailView
+            article={selectedArticle}
+            briefing={activeArticleBriefing}
+            player={player}
+            selectedAngleId={selectedAngleId}
+            selectedLength={selectedLength}
+            currentRandomQuestion={currentRandomQuestion}
+            highlightedSourceIndex={highlightedSourceIndex}
+            hasApiKey={hasApiKey}
+            defaultSpeechRate={settings.speechRate}
+            isGenerating={isGenerating}
+            generationNotice={generationNotice}
+            generationError={generationError}
+            isSendingChat={isSendingChat}
+            chatError={chatError}
+            directChatTurns={directChatByArticleId[selectedArticle.id] ?? []}
+            onBack={() => setSelectedArticle(null)}
+            onSelectAngle={handleSelectAngle}
+            onSelectLength={setSelectedLength}
+            onRollRandomQuestion={handleRollRandomQuestion}
+            onGenerateBriefing={handleGenerateBriefing}
+            onPlayDirectArticle={(directB) => handlePlayNative(directB, 0)}
+            onPlayNative={(targetB) => handlePlayNative(targetB, 0)}
+            onPlayHd={handlePlayHd}
+            onSelectSegment={handleSelectSegment}
+            onChangeRate={(rate) => {
+              audioController.setRate(rate);
+              updateSettings({ speechRate: rate });
+            }}
+            onSelectCitation={handleSelectCitation}
+            onToggleFavorite={handleToggleFavorite}
+            onSendChat={handleSendChat}
+            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+          />
+        ) : activeTab === 'home' ? (
+          <FeedView
+            topics={topics}
+            articles={feedArticles}
+            activeSectionId={activeSectionId}
+            activeTopicId={activeTopicFilterId}
+            searchQuery={feedSearchQuery}
+            isLoadingFeed={isLoadingFeed}
+            feedError={feedError}
+            feedFromCache={feedFromCache}
+            briefingsByArticleId={briefingsByArticleId}
+            hasApiKey={hasApiKey}
+            onSelectSection={handleSelectSection}
+            onSelectTopicFilter={handleSelectTopicFilter}
+            onSearchChange={setFeedSearchQuery}
+            onSearchSubmit={handleSearchSubmit}
+            onRefreshFeed={handleRefreshFeed}
+            onOpenArticle={handleOpenArticle}
+            onAddTopic={() => {
+              setEditingTopic(null);
+              setTopicModalOpen(true);
+            }}
+            onEditTopic={(topic) => {
+              setEditingTopic(topic);
+              setTopicModalOpen(true);
+            }}
+            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+          />
+        ) : activeTab === 'library' ? (
+          <LibraryView
+            briefings={briefings}
+            onOpenBriefing={handleOpenBriefingFromLibrary}
+            onPlayBriefing={(b) => handlePlayNative(b, 0)}
+            onToggleFavorite={handleToggleFavorite}
+            onDeleteBriefing={handleDeleteBriefing}
+          />
+        ) : (
+          <SettingsView
+            settings={settings}
+            canInstallPwa={canInstall}
+            onInstallPwa={() => {
+              void promptInstall();
+            }}
+            onUpdateSettings={updateSettings}
+            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+            onClearApiKey={() => updateSettings({ apiKey: '' })}
+            onResetUsage={() => setSettings((prev) => resetUsageStats(prev))}
+            onClearAudioCache={clearAudioCache}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
         )}
-
-        <main style={{ flex: 1 }}>
-          {!ready ? (
-            <div className="page-content">
-              <div className="skeleton" style={{ height: 112 }} />
-              <div className="skeleton" style={{ height: 140 }} />
-            </div>
-          ) : isDetailOpen && selectedTopic ? (
-            <TopicDetailView
-              topic={selectedTopic}
-              activeBriefing={activeBriefing}
-              selectedAngle={selectedAngle}
-              selectedLength={selectedLength}
-              randomQuestion={randomQuestion}
-              isGenerating={isGenerating}
-              isSendingChat={isSendingChat}
-              errorMsg={errorMsg}
-              errorHint={errorHint}
-              errorRawDetail={errorRawDetail}
-              chatError={chatError}
-              noticeMsg={noticeMsg}
-              activeModelId={settings.modelId}
-              hasApiKey={hasApiKey}
-              player={player}
-              defaultSpeechRate={settings.speechRate}
-              onBack={() => {
-                setSelectedTopicId(null);
-                setErrorMsg(null);
-                setErrorHint(null);
-                setErrorRawDetail(null);
-                setChatError(null);
-                setNoticeMsg(null);
-              }}
-              onEditTopic={() => {
-                setEditingTopic(selectedTopic);
-                setTopicModalOpen(true);
-              }}
-              onDeleteTopic={() => void handleDeleteTopic(selectedTopic.id)}
-              onSelectAngle={handleSelectAngle}
-              onChangeLength={handleChangeLength}
-              onRollRandomQuestion={() => {
-                setRandomQuestion(
-                  rollRandomQuestion(
-                    selectedTopic.category,
-                    selectedTopic.recentRandomQuestions
-                  )
-                );
-              }}
-              onRefreshCurrent={() =>
-                void runLiveBriefing(
-                  selectedTopic,
-                  selectedAngle,
-                  selectedLength,
-                  selectedAngle === 'random' ? randomQuestion : undefined
-                )
-              }
-              onRetryWithoutSearch={() =>
-                void runLiveBriefing(
-                  selectedTopic,
-                  selectedAngle,
-                  selectedLength,
-                  selectedAngle === 'random' ? randomQuestion : undefined,
-                  false
-                )
-              }
-              onOpenSettings={() => {
-                setSelectedTopicId(null);
-                setActiveTab('settings');
-              }}
-              onToggleFavorite={(b) => void handleToggleFavorite(b)}
-              onPlayNative={handlePlayNative}
-              onPlayHd={(b) => void handlePlayHd(b)}
-              onChangeRate={(rate) => {
-                updateSettings({ speechRate: rate });
-                audioController.setRate(rate);
-              }}
-              onSendChat={handleSendChat}
-              onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
-            />
-          ) : activeTab === 'home' ? (
-            <HomeView
-              topics={topics}
-              hasApiKey={hasApiKey}
-              usageStats={settings.usageStats}
-              canInstallPwa={canInstall}
-              onInstallPwa={() => void promptInstall()}
-              onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
-              onOpenNewTopic={() => {
-                setEditingTopic(null);
-                setTopicModalOpen(true);
-              }}
-              onSelectTopic={(topic) => openTopic(topic)}
-              onQuickAngle={(topic, angle) => openTopic(topic, angle, true)}
-              onTogglePin={(topic) => void handleTogglePin(topic)}
-            />
-          ) : activeTab === 'library' ? (
-            <LibraryView
-              briefings={briefings}
-              onOpenBriefing={handleOpenBriefingFromAnywhere}
-              onPlayBriefing={(b) => {
-                handleOpenBriefingFromAnywhere(b);
-                handlePlayNative(b, 0);
-              }}
-              onToggleFavorite={(b) => void handleToggleFavorite(b)}
-              onDeleteBriefing={(id) => void handleDeleteBriefing(id)}
-            />
-          ) : (
-            <SettingsView
-              settings={settings}
-              canInstallPwa={canInstall}
-              onInstallPwa={() => void promptInstall()}
-              onUpdateSettings={updateSettings}
-              onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
-              onClearApiKey={() => updateSettings({ apiKey: '' })}
-              onResetUsage={() => setSettings((prev) => resetUsageStats(prev))}
-              onClearAudioCache={async () => {
-                await clearAudioCache();
-                setBriefings(await getAllBriefings());
-              }}
-              onExportBackup={handleExportBackup}
-              onImportBackup={handleImportBackup}
-            />
-          )}
-        </main>
 
         <div className="floating-dock">
           <MiniPlayer
             player={player}
-            onOpenBriefing={handleOpenMiniPlayerBriefing}
+            onOpenBriefing={handleOpenBriefingFromMiniPlayer}
           />
+
           <BottomNav
             activeTab={activeTab}
             onSelectTab={(tab) => {
-              setActiveTab(tab);
-              if (tab !== 'home') {
-                setSelectedTopicId(null);
+              if (tab === 'home') {
+                setSelectedArticle(null);
               }
+              setActiveTab(tab);
             }}
           />
         </div>
@@ -934,12 +881,7 @@ export function App() {
           isOpen={apiKeyModalOpen}
           currentApiKey={settings.apiKey}
           onClose={() => setApiKeyModalOpen(false)}
-          onSaveKey={(apiKey, detectedModelId) => {
-            updateSettings({
-              apiKey,
-              ...(detectedModelId ? { modelId: detectedModelId } : {}),
-            });
-          }}
+          onSaveKey={handleSaveApiKey}
         />
       </div>
     </div>

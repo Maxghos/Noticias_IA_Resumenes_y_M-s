@@ -1,4 +1,4 @@
-import { Bookmark, Home, Settings } from 'lucide-react';
+import { Bookmark, Newspaper, Settings } from 'lucide-react';
 import type { AppTab } from '../types/models';
 
 interface BottomNavProps {
@@ -16,8 +16,8 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
         onClick={() => onSelectTab('home')}
         aria-current={activeTab === 'home' ? 'page' : undefined}
       >
-        <Home size={18} />
-        <span>Inicio</span>
+        <Newspaper size={18} />
+        <span>Noticias</span>
       </button>
 
       <button

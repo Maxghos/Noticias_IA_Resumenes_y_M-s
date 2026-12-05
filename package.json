@@ -1,0 +1,28 @@
+{
+  "name": "quicknewsnow",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "QuickNewsNow — Noticias en audio de 1 toque con transcripción en vivo, citas APA 7 verificadas y arquitectura BYOK de $0 pesos.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11",
+    "vite-plugin-pwa": "^0.21.1",
+    "vitest": "^3.0.5"
+  }
+}

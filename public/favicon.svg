@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="qnnGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B54F2" />
+      <stop offset="100%" stop-color="#3730A3" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#qnnGrad)" />
+  <rect x="24" y="24" width="464" height="464" rx="100" stroke="rgba(255,255,255,0.16)" stroke-width="4" />
+  <rect x="112" y="216" width="32" height="80" rx="16" fill="#FFFFFF" fill-opacity="0.88" />
+  <rect x="168" y="156" width="34" height="200" rx="17" fill="#FFFFFF" />
+  <path
+    d="M276 116L212 262H268L238 396L332 232H270L276 116Z"
+    fill="#F8F5EC"
+    stroke="#FFFFFF"
+    stroke-width="8"
+    stroke-linejoin="round"
+  />
+  <rect x="336" y="176" width="32" height="160" rx="16" fill="#FFFFFF" fill-opacity="0.92" />
+  <rect x="392" y="220" width="28" height="72" rx="14" fill="#FFFFFF" fill-opacity="0.8" />
+</svg>

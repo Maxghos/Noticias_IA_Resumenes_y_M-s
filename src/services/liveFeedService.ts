@@ -9,7 +9,12 @@ import {
   formatApa7Reference,
 } from './citations';
 import { buildGdeltQuery, parseGdeltSeenDate } from './freeNewsSearch';
-import { getCachedFeed, saveCachedFeed } from '../storage/db';
+import {
+  getAllCachedFeeds,
+  getCachedFeed,
+  saveCachedFeed,
+} from '../storage/db';
+import { shouldSaveData } from '../utils/platform';
 
 export type FeedSectionId = 'portada' | 'tech' | 'economy' | 'science';
 
@@ -19,7 +24,13 @@ export interface FeedSection {
   label: string;
   category: TopicCategory;
   rssUrls: string[];
-  gdeltQuery?: string;
+  fallbackQuery?: string;
+}
+
+export interface FeedProgressUpdate {
+  articles: NewsArticle[];
+  fromCache: boolean;
+  isPartial: boolean;
 }
 
 export const FEED_SECTIONS: FeedSection[] = [
@@ -30,8 +41,9 @@ export const FEED_SECTIONS: FeedSection[] = [
     category: 'general',
     rssUrls: [
       'https://feeds.bbci.co.uk/mundo/rss.xml',
-      'https://news.google.com/rss?hl=es-419&gl=CL&ceid=CL:es-419',
+      'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada',
     ],
+    fallbackQuery: 'world news breaking',
   },
   {
     id: 'tech',
@@ -39,10 +51,10 @@ export const FEED_SECTIONS: FeedSection[] = [
     label: 'IA & Tech',
     category: 'tech',
     rssUrls: [
+      'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/tecnologia/portada',
       'https://www.xataka.com/feedburner.xml',
-      'https://news.google.com/rss/search?q=inteligencia+artificial+tecnologia&hl=es-419&gl=CL&ceid=CL:es-419',
     ],
-    gdeltQuery: 'artificial intelligence Nvidia OpenAI',
+    fallbackQuery: 'artificial intelligence Nvidia OpenAI',
   },
   {
     id: 'economy',
@@ -50,9 +62,10 @@ export const FEED_SECTIONS: FeedSection[] = [
     label: 'Economía',
     category: 'economy',
     rssUrls: [
-      'https://news.google.com/rss/search?q=economia+mercados+inflacion&hl=es-419&gl=CL&ceid=CL:es-419',
+      'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/economia/portada',
+      'https://www.infobae.com/arc/outboundfeeds/rss/category/economia/',
     ],
-    gdeltQuery: 'economia mercados inflacion',
+    fallbackQuery: 'economia mercados inflacion',
   },
   {
     id: 'science',
@@ -60,9 +73,10 @@ export const FEED_SECTIONS: FeedSection[] = [
     label: 'Ciencia',
     category: 'science',
     rssUrls: [
-      'https://news.google.com/rss/search?q=ciencia+energia+espacio&hl=es-419&gl=CL&ceid=CL:es-419',
+      'https://feeds.bbci.co.uk/mundo/temas/ciencia/rss.xml',
+      'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/ciencia/portada',
     ],
-    gdeltQuery: 'ciencia energia espacio',
+    fallbackQuery: 'ciencia energia espacio',
   },
 ];
 
@@ -109,7 +123,24 @@ interface HnHit {
 }
 
 const FEED_FRESH_MS = 10 * 60 * 1000;
+const FEED_STALE_MAX_MS = 24 * 60 * 60 * 1000;
 const memoryFeedCache = new Map<string, { fetchedAt: number; articles: NewsArticle[] }>();
+
+type ProgressCallback = (update: FeedProgressUpdate) => void;
+
+const inflightFeeds = new Map<
+  string,
+  Promise<{ articles: NewsArticle[]; fromCache: boolean; feedKey: string }>
+>();
+const inflightListeners = new Map<string, Set<ProgressCallback>>();
+const inflightPartials = new Map<string, NewsArticle[]>();
+
+export function clearFeedRuntimeCache(): void {
+  memoryFeedCache.clear();
+  inflightFeeds.clear();
+  inflightListeners.clear();
+  inflightPartials.clear();
+}
 
 export function makeArticleId(url: string): string {
   const clean = url.trim().replace(/#.*$/, '');
@@ -253,11 +284,18 @@ export function articleToVerifiedSource(
   };
 }
 
-function createAbortSignal(timeoutMs = 8000): AbortSignal | undefined {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(timeoutMs);
+function createAbortSignal(timeoutMs = 4500, externalSignal?: AbortSignal): AbortSignal | undefined {
+  const timeoutSignal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+
+  if (!externalSignal) return timeoutSignal;
+  if (!timeoutSignal) return externalSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
   }
-  return undefined;
+  return timeoutSignal;
 }
 
 async function fetchRssViaRss2Json(
@@ -266,7 +304,7 @@ async function fetchRssViaRss2Json(
 ): Promise<NewsArticle[]> {
   try {
     const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`;
-    const res = await fetch(apiUrl, { signal: createAbortSignal(8000) });
+    const res = await fetch(apiUrl, { signal: createAbortSignal(4500) });
     if (!res.ok) return [];
     const json = (await res.json()) as Rss2JsonResponse;
     if (json.status !== 'ok' || !Array.isArray(json.items)) return [];
@@ -345,7 +383,7 @@ async function fetchGdeltFeed(
       `&timespan=${days}d` +
       `&sort=HybridRel`;
 
-    const res = await fetch(endpoint, { signal: createAbortSignal(8000) });
+    const res = await fetch(endpoint, { signal: createAbortSignal(3500) });
     if (!res.ok) return [];
     const raw = await res.text();
     let parsed: { articles?: GdeltRawArticle[] };
@@ -406,7 +444,7 @@ async function fetchHackerNewsFallback(
     const endpoint = `https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=8&query=${encodeURIComponent(
       cleanQuery
     )}`;
-    const res = await fetch(endpoint, { signal: createAbortSignal(7000) });
+    const res = await fetch(endpoint, { signal: createAbortSignal(3000) });
     if (!res.ok) return [];
     const data = (await res.json()) as { hits?: HnHit[] };
     const retrievedAt = new Date().toISOString();
@@ -487,90 +525,302 @@ export function mergeAndDedupeArticles(lists: NewsArticle[][]): NewsArticle[] {
   });
 }
 
+function normalizeSearchText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export async function searchCachedArticles(query: string): Promise<NewsArticle[]> {
+  const tokens = normalizeSearchText(query)
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return [];
+
+  const allPool: NewsArticle[][] = [];
+  for (const entry of memoryFeedCache.values()) {
+    allPool.push(entry.articles);
+  }
+  const dbEntries = await getAllCachedFeeds();
+  for (const dbEntry of dbEntries) {
+    allPool.push(dbEntry.articles);
+  }
+
+  const dedupedPool = mergeAndDedupeArticles(allPool);
+  const scored: Array<{ score: number; article: NewsArticle }> = [];
+
+  for (const art of dedupedPool) {
+    const haystack = normalizeSearchText(
+      `${art.title} ${art.excerpt} ${art.publisher}`
+    );
+    let score = 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) {
+        score += 1;
+      }
+    }
+    if (score > 0) {
+      scored.push({ score, article: art });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.article.publishedAt.localeCompare(a.article.publishedAt);
+  });
+
+  return scored.slice(0, 15).map((s) => s.article);
+}
+
+function attachInflightListener(
+  feedKey: string,
+  callback: ProgressCallback | undefined,
+  signal?: AbortSignal
+): void {
+  if (!callback || signal?.aborted) return;
+  let set = inflightListeners.get(feedKey);
+  if (!set) {
+    set = new Set();
+    inflightListeners.set(feedKey, set);
+  }
+  const wrapped: ProgressCallback = (update) => {
+    if (signal?.aborted) return;
+    callback(update);
+  };
+  set.add(wrapped);
+  const partial = inflightPartials.get(feedKey);
+  if (partial && partial.length > 0 && !signal?.aborted) {
+    callback({ articles: partial, fromCache: false, isPartial: true });
+  }
+}
+
 export async function fetchLiveNewsFeed(params: {
   sectionId?: FeedSectionId;
   query?: string;
   category?: TopicCategory;
   forceRefresh?: boolean;
+  onProgress?: ProgressCallback;
+  signal?: AbortSignal;
 }): Promise<{ articles: NewsArticle[]; fromCache: boolean; feedKey: string }> {
   const trimmedQuery = params.query?.trim();
-  const section = FEED_SECTIONS.find((s) => s.id === params.sectionId) ?? FEED_SECTIONS[0];
+  const section =
+    FEED_SECTIONS.find((s) => s.id === params.sectionId) ?? FEED_SECTIONS[0];
   const category = params.category ?? (trimmedQuery ? 'general' : section.category);
   const feedKey = trimmedQuery
     ? `query:${trimmedQuery.toLowerCase()}`
     : `section:${section.id}`;
 
+  if (params.signal?.aborted) {
+    return { articles: [], fromCache: false, feedKey };
+  }
+
+  let staleArticles: NewsArticle[] | null = null;
+
   if (!params.forceRefresh) {
+    const now = Date.now();
     const mem = memoryFeedCache.get(feedKey);
-    if (mem && Date.now() - mem.fetchedAt < FEED_FRESH_MS && mem.articles.length > 0) {
-      return { articles: mem.articles, fromCache: true, feedKey };
+    if (mem && mem.articles.length > 0) {
+      const memAge = now - mem.fetchedAt;
+      if (memAge < FEED_FRESH_MS) {
+        return { articles: mem.articles, fromCache: true, feedKey };
+      }
+      if (memAge < FEED_STALE_MAX_MS) {
+        staleArticles = mem.articles;
+      }
     }
 
-    const dbEntry = await getCachedFeed(feedKey);
-    if (
-      dbEntry &&
-      dbEntry.articles.length > 0 &&
-      Date.now() - new Date(dbEntry.fetchedAt).getTime() < FEED_FRESH_MS
-    ) {
-      memoryFeedCache.set(feedKey, {
-        fetchedAt: new Date(dbEntry.fetchedAt).getTime(),
-        articles: dbEntry.articles,
+    if (!mem || mem.articles.length === 0) {
+      const dbEntry = await getCachedFeed(feedKey);
+      if (params.signal?.aborted) {
+        return { articles: [], fromCache: false, feedKey };
+      }
+      if (dbEntry && dbEntry.articles.length > 0) {
+        const dbTs = new Date(dbEntry.fetchedAt).getTime();
+        memoryFeedCache.set(feedKey, {
+          fetchedAt: dbTs,
+          articles: dbEntry.articles,
+        });
+        const dbAge = now - dbTs;
+        if (dbAge < FEED_FRESH_MS) {
+          return { articles: dbEntry.articles, fromCache: true, feedKey };
+        }
+        if (dbAge < FEED_STALE_MAX_MS) {
+          staleArticles = dbEntry.articles;
+        }
+      }
+    }
+
+    if (staleArticles && staleArticles.length > 0) {
+      if (!params.signal?.aborted) {
+        params.onProgress?.({
+          articles: staleArticles,
+          fromCache: true,
+          isPartial: true,
+        });
+      }
+    } else if (trimmedQuery) {
+      const localMatches = await searchCachedArticles(trimmedQuery);
+      if (params.signal?.aborted) {
+        return { articles: [], fromCache: false, feedKey };
+      }
+      if (localMatches.length > 0) {
+        staleArticles = localMatches;
+        params.onProgress?.({
+          articles: localMatches,
+          fromCache: true,
+          isPartial: true,
+        });
+      }
+    }
+
+    const existingJob = inflightFeeds.get(feedKey);
+    if (existingJob) {
+      attachInflightListener(feedKey, params.onProgress, params.signal);
+      return existingJob;
+    }
+  }
+
+  const listeners = new Set<ProgressCallback>();
+  inflightListeners.set(feedKey, listeners);
+  if (params.onProgress && !params.signal?.aborted) {
+    listeners.add((update) => {
+      if (params.signal?.aborted) return;
+      params.onProgress?.(update);
+    });
+  }
+
+  const notifyListeners = (
+    articles: NewsArticle[],
+    fromCache: boolean,
+    isPartial: boolean
+  ) => {
+    const activeSet = inflightListeners.get(feedKey);
+    if (!activeSet) return;
+    for (const cb of activeSet) {
+      cb({ articles, fromCache, isPartial });
+    }
+  };
+
+  const fallbackArticlesSnapshot = staleArticles;
+
+  const jobPromise = (async (): Promise<{
+    articles: NewsArticle[];
+    fromCache: boolean;
+    feedKey: string;
+  }> => {
+    const collectedLists: NewsArticle[][] = [];
+    let latestMerged: NewsArticle[] = [];
+
+    const pushList = (items: NewsArticle[]) => {
+      if (items.length === 0) return;
+      collectedLists.push(items);
+      latestMerged = mergeAndDedupeArticles(collectedLists);
+      inflightPartials.set(feedKey, latestMerged);
+      notifyListeners(latestMerged, false, true);
+    };
+
+    if (trimmedQuery) {
+      const googleNewsRss = `https://news.google.com/rss/search?q=${encodeURIComponent(
+        trimmedQuery
+      )}&hl=es-419&gl=CL&ceid=CL:es-419`;
+
+      const rssWithImmediateHnFallback = fetchRssViaRss2Json(
+        googleNewsRss,
+        category
+      ).then(async (rssItems) => {
+        if (rssItems.length > 0) {
+          pushList(rssItems);
+          return;
+        }
+        const hnItems = await fetchHackerNewsFallback(trimmedQuery, category);
+        pushList(hnItems);
       });
-      return { articles: dbEntry.articles, fromCache: true, feedKey };
+
+      const gdeltTask = fetchGdeltFeed(trimmedQuery, category, 7, 10).then(
+        (gdeltItems) => {
+          pushList(gdeltItems);
+        }
+      );
+
+      await Promise.allSettled([rssWithImmediateHnFallback, gdeltTask]);
+    } else {
+      const rssTasks = section.rssUrls.map((rssUrl) =>
+        fetchRssViaRss2Json(rssUrl, category).then((items) => {
+          pushList(items);
+        })
+      );
+      await Promise.allSettled(rssTasks);
+
+      if (latestMerged.length === 0) {
+        const gdeltList = await fetchGdeltFeed(
+          section.fallbackQuery || section.label,
+          category,
+          5,
+          8
+        );
+        pushList(gdeltList);
+      }
+
+      if (latestMerged.length === 0) {
+        const hnList = await fetchHackerNewsFallback(
+          section.fallbackQuery || 'AI technology',
+          category
+        );
+        pushList(hnList);
+      }
     }
-  }
 
-  const tasks: Array<Promise<NewsArticle[]>> = [];
-
-  if (trimmedQuery) {
-    const googleNewsRss = `https://news.google.com/rss/search?q=${encodeURIComponent(
-      trimmedQuery
-    )}&hl=es-419&gl=CL&ceid=CL:es-419`;
-    tasks.push(fetchRssViaRss2Json(googleNewsRss, category));
-    tasks.push(fetchGdeltFeed(trimmedQuery, category, 7, 10));
-  } else {
-    for (const rssUrl of section.rssUrls) {
-      tasks.push(fetchRssViaRss2Json(rssUrl, category));
+    if (latestMerged.length > 0) {
+      memoryFeedCache.set(feedKey, {
+        fetchedAt: Date.now(),
+        articles: latestMerged,
+      });
+      await saveCachedFeed(feedKey, latestMerged);
+      return { articles: latestMerged, fromCache: false, feedKey };
     }
-    if (section.gdeltQuery) {
-      tasks.push(fetchGdeltFeed(section.gdeltQuery, category, 5, 8));
+
+    if (fallbackArticlesSnapshot && fallbackArticlesSnapshot.length > 0) {
+      return { articles: fallbackArticlesSnapshot, fromCache: true, feedKey };
     }
-  }
 
-  const settled = await Promise.allSettled(tasks);
-  const lists = settled
-    .filter((r): r is PromiseFulfilledResult<NewsArticle[]> => r.status === 'fulfilled')
-    .map((r) => r.value);
-
-  let articles = mergeAndDedupeArticles(lists);
-
-  if (articles.length === 0) {
-    const gdeltFallbackQuery = trimmedQuery || section.gdeltQuery || 'world news technology economy';
-    if (trimmedQuery || section.id === 'portada' || section.gdeltQuery) {
-      const gdeltList = await fetchGdeltFeed(gdeltFallbackQuery, category, 5, 10);
-      articles = mergeAndDedupeArticles([gdeltList]);
+    const stale = await getCachedFeed(feedKey);
+    if (stale && stale.articles.length > 0) {
+      return { articles: stale.articles, fromCache: true, feedKey };
     }
-  }
 
-  if (articles.length === 0) {
-    const hnFallback = await fetchHackerNewsFallback(
-      trimmedQuery || section.gdeltQuery || 'AI technology',
-      category
-    );
-    articles = mergeAndDedupeArticles([hnFallback]);
-  }
+    return { articles: [], fromCache: false, feedKey };
+  })().finally(() => {
+    if (inflightFeeds.get(feedKey) === jobPromise) {
+      inflightFeeds.delete(feedKey);
+      inflightListeners.delete(feedKey);
+      inflightPartials.delete(feedKey);
+    }
+  });
 
-  if (articles.length > 0) {
-    memoryFeedCache.set(feedKey, { fetchedAt: Date.now(), articles });
-    await saveCachedFeed(feedKey, articles);
-    return { articles, fromCache: false, feedKey };
-  }
+  inflightFeeds.set(feedKey, jobPromise);
+  return jobPromise;
+}
 
-  // Offline fallback: return stale IndexedDB cache if network returned nothing
-  const stale = await getCachedFeed(feedKey);
-  if (stale && stale.articles.length > 0) {
-    return { articles: stale.articles, fromCache: true, feedKey };
+export function prefetchFeedSections(activeSectionId: FeedSectionId): () => void {
+  if (typeof window === 'undefined' || shouldSaveData()) {
+    return () => {};
   }
+  const remaining = FEED_SECTIONS.filter((sec) => sec.id !== activeSectionId);
+  const timers: number[] = [];
+  let cancelled = false;
 
-  return { articles: [], fromCache: false, feedKey };
+  remaining.forEach((sec, idx) => {
+    const delayMs = 1100 + idx * 1300;
+    const timer = window.setTimeout(() => {
+      if (cancelled || shouldSaveData()) return;
+      void fetchLiveNewsFeed({ sectionId: sec.id }).catch(() => {});
+    }, delayMs);
+    timers.push(timer);
+  });
+
+  return () => {
+    cancelled = true;
+    timers.forEach((t) => window.clearTimeout(t));
+  };
 }

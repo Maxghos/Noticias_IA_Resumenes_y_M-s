@@ -13,10 +13,10 @@ export default defineConfig({
         name: 'QuickNewsNow',
         short_name: 'QuickNewsNow',
         description: 'Noticias al grano en audio de 1 toque con fuentes verificadas APA 7',
-        theme_color: '#F6F7FB',
-        background_color: '#F6F7FB',
+        theme_color: '#0F1013',
+        background_color: '#0F1013',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         start_url: './',
         scope: './',
         lang: 'es',
@@ -52,8 +52,32 @@ export default defineConfig({
               },
             },
           },
+          {
+            urlPattern: ({ request }) => request.destination === 'image',
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'article-images-cache',
+              expiration: {
+                maxEntries: 80,
+                maxAgeSeconds: 60 * 60 * 24,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
         ],
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
+  },
 });

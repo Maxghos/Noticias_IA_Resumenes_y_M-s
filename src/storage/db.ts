@@ -240,6 +240,17 @@ export async function saveCachedFeed(
   }
 }
 
+export async function getAllCachedFeeds(): Promise<CachedFeedEntry[]> {
+  try {
+    const items = await runTx<CachedFeedEntry[]>(STORE_FEED, 'readonly', (s) =>
+      s.getAll()
+    );
+    return items ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function exportBackupJson(): Promise<string> {
   const [topics, briefings] = await Promise.all([
     getAllTopics(),

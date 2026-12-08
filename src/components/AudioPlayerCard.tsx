@@ -119,6 +119,7 @@ export function AudioPlayerCard({
       <div className="audio-wave-wrap">
         <div
           className="audio-scrubber"
+          data-horizontal-scroll="true"
           role="slider"
           aria-label="Progreso de lectura"
           aria-valuemin={0}

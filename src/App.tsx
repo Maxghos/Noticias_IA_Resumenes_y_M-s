@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiKeyModal } from './components/ApiKeyModal';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { MiniPlayer } from './components/MiniPlayer';
-import { TopicModal } from './components/TopicModal';
 import { getAngleById } from './data/angles';
 import { rollRandomQuestion } from './data/randomizer';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
@@ -18,6 +16,7 @@ import {
 import {
   articleToVerifiedSource,
   fetchLiveNewsFeed,
+  prefetchFeedSections,
   type FeedSectionId,
 } from './services/liveFeedService';
 import {
@@ -51,11 +50,23 @@ import type {
   TopicCategory,
   TopicTint,
 } from './types/models';
+import { syncStatusBarThemeColor } from './utils/platform';
 import { cleanForSpeech } from './utils/sentences';
 import { ArticleDetailView } from './views/ArticleDetailView';
 import { FeedView } from './views/FeedView';
-import { LibraryView } from './views/LibraryView';
-import { SettingsView } from './views/SettingsView';
+
+const LibraryView = lazy(() =>
+  import('./views/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const SettingsView = lazy(() =>
+  import('./views/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const TopicModal = lazy(() =>
+  import('./components/TopicModal').then((m) => ({ default: m.TopicModal }))
+);
+const ApiKeyModal = lazy(() =>
+  import('./components/ApiKeyModal').then((m) => ({ default: m.ApiKeyModal }))
+);
 
 function reconstructArticleFromBriefing(briefing: Briefing): NewsArticle {
   const firstSource = briefing.sources[0];
@@ -110,6 +121,9 @@ export function App() {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedFromCache, setFeedFromCache] = useState<boolean>(false);
   const feedRequestSeqRef = useRef(0);
+  const feedAbortRef = useRef<AbortController | null>(null);
+  const prefetchCleanupRef = useRef<(() => void) | null>(null);
+  const initialPrefetchScheduledRef = useRef(false);
 
   // Selected article detail state
   const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(null);
@@ -138,13 +152,78 @@ export function App() {
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null);
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
 
+  // Android / browser Back button history tracking
+  const pushedNavCountRef = useRef(0);
+  const suppressPopCountRef = useRef(0);
+  const navStateRef = useRef({
+    activeTab,
+    selectedArticle,
+    topicModalOpen,
+    apiKeyModalOpen,
+  });
+  navStateRef.current = {
+    activeTab,
+    selectedArticle,
+    topicModalOpen,
+    apiKeyModalOpen,
+  };
+
+  const pushNavEntry = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    window.history.pushState({ qnnNav: true }, '');
+    pushedNavCountRef.current += 1;
+  }, []);
+
+  const popNavEntryIfPushed = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (pushedNavCountRef.current > 0) {
+      pushedNavCountRef.current -= 1;
+      suppressPopCountRef.current += 1;
+      window.history.back();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      if (suppressPopCountRef.current > 0) {
+        suppressPopCountRef.current -= 1;
+        return;
+      }
+      pushedNavCountRef.current = Math.max(0, pushedNavCountRef.current - 1);
+      const current = navStateRef.current;
+      if (current.apiKeyModalOpen) {
+        setApiKeyModalOpen(false);
+      } else if (current.topicModalOpen) {
+        setTopicModalOpen(false);
+        setEditingTopic(null);
+      } else if (current.selectedArticle !== null) {
+        setSelectedArticle(null);
+      } else if (current.activeTab !== 'home') {
+        setActiveTab('home');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const player = useAudioPlayer();
   const { canInstall, promptInstall } = usePwaInstall();
 
-  // Apply theme & audio defaults
+  // Apply theme, dynamic status bar color & audio defaults
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    const isFeedTopDark = activeTab === 'home' && selectedArticle === null;
+    const statusBarColor = isFeedTopDark
+      ? '#0F1013'
+      : settings.theme === 'dark'
+        ? '#12151E'
+        : '#F6F7FB';
+    syncStatusBarThemeColor(statusBarColor);
+  }, [activeTab, selectedArticle, settings.theme]);
 
   useEffect(() => {
     audioController.setNativeVoiceURI(settings.nativeVoiceURI);
@@ -159,20 +238,43 @@ export function App() {
       forceRefresh?: boolean;
     }) => {
       const seq = ++feedRequestSeqRef.current;
+      feedAbortRef.current?.abort();
+      const controller = new AbortController();
+      feedAbortRef.current = controller;
+
+      if (!opts.forceRefresh) {
+        setFeedArticles([]);
+      }
       setIsLoadingFeed(true);
       setFeedError(null);
+
       try {
         const result = await fetchLiveNewsFeed({
           sectionId: opts.sectionId ?? 'portada',
           query: opts.query,
           category: opts.category,
           forceRefresh: opts.forceRefresh,
+          signal: controller.signal,
+          onProgress: (update) => {
+            if (seq !== feedRequestSeqRef.current) return;
+            setFeedArticles(update.articles);
+            setFeedFromCache(update.fromCache);
+          },
         });
         if (seq !== feedRequestSeqRef.current) return;
         setFeedArticles(result.articles);
         setFeedFromCache(result.fromCache);
+
+        if (
+          !initialPrefetchScheduledRef.current &&
+          (opts.sectionId ?? 'portada') === 'portada' &&
+          !opts.query
+        ) {
+          initialPrefetchScheduledRef.current = true;
+          prefetchCleanupRef.current = prefetchFeedSections('portada');
+        }
       } catch (err) {
-        if (seq !== feedRequestSeqRef.current) return;
+        if (seq !== feedRequestSeqRef.current || controller.signal.aborted) return;
         setFeedError(
           err instanceof Error
             ? err.message
@@ -189,20 +291,21 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
+    void loadLiveFeed({ sectionId: 'portada' });
+
     (async () => {
-      await initDatabase();
-      const [loadedTopics, loadedBriefings] = await Promise.all([
-        getAllTopics(),
-        getAllBriefings(),
-      ]);
+      const { topics: loadedTopics, briefings: loadedBriefings } =
+        await initDatabase();
       if (cancelled) return;
       setTopics(loadedTopics);
       setBriefings(loadedBriefings);
       setReady(true);
-      void loadLiveFeed({ sectionId: 'portada' });
     })();
+
     return () => {
       cancelled = true;
+      feedAbortRef.current?.abort();
+      prefetchCleanupRef.current?.();
     };
   }, [loadLiveFeed]);
 
@@ -307,11 +410,67 @@ export function App() {
     }
   };
 
+  const openApiKeyModal = () => {
+    if (!apiKeyModalOpen) {
+      pushNavEntry();
+      setApiKeyModalOpen(true);
+    }
+  };
+
+  const closeApiKeyModal = () => {
+    if (apiKeyModalOpen) {
+      setApiKeyModalOpen(false);
+      popNavEntryIfPushed();
+    }
+  };
+
+  const openTopicModal = (topic: Topic | null = null) => {
+    if (!topicModalOpen) {
+      pushNavEntry();
+      setEditingTopic(topic);
+      setTopicModalOpen(true);
+    }
+  };
+
+  const closeTopicModal = () => {
+    if (topicModalOpen) {
+      setTopicModalOpen(false);
+      setEditingTopic(null);
+      popNavEntryIfPushed();
+    }
+  };
+
+  const closeArticleView = () => {
+    if (selectedArticle !== null) {
+      setSelectedArticle(null);
+      popNavEntryIfPushed();
+    }
+  };
+
+  const handleSelectTab = (tab: AppTab) => {
+    if (tab === 'home') {
+      if (selectedArticle !== null || activeTab !== 'home') {
+        setSelectedArticle(null);
+        setActiveTab('home');
+        popNavEntryIfPushed();
+      }
+      return;
+    }
+    if (activeTab === 'home' && selectedArticle === null) {
+      pushNavEntry();
+    }
+    setSelectedArticle(null);
+    setActiveTab(tab);
+  };
+
   const handleOpenArticle = (article: NewsArticle) => {
     const existing =
       briefingsByArticleId[article.id] ??
       briefings.find((b) => b.articleUrl === article.url) ??
       null;
+    if (activeTab === 'home' && selectedArticle === null) {
+      pushNavEntry();
+    }
     setSelectedArticle(article);
     setSelectedBriefingId(existing?.id ?? null);
     setSelectedAngleId(existing?.angleId ?? 'tldr');
@@ -371,7 +530,7 @@ export function App() {
       }
 
       if (!settings.apiKey.trim()) {
-        setApiKeyModalOpen(true);
+        openApiKeyModal();
         audioController.setError(
           'Conecta tu API Key de Gemini para generar audio HD con pantalla bloqueada.'
         );
@@ -438,7 +597,7 @@ export function App() {
     if (!selectedArticle) return;
     if (!settings.apiKey.trim()) {
       setGenerationError('Conecta tu API Key gratuita de Gemini para analizar esta noticia.');
-      setApiKeyModalOpen(true);
+      openApiKeyModal();
       return;
     }
 
@@ -542,7 +701,7 @@ export function App() {
     if (!selectedArticle) return;
     if (!settings.apiKey.trim()) {
       setChatError('Conecta tu API Key gratuita de Gemini para preguntar sobre esta noticia.');
-      setApiKeyModalOpen(true);
+      openApiKeyModal();
       return;
     }
 
@@ -653,6 +812,9 @@ export function App() {
       (a) => a.id === briefing.articleId || a.url === briefing.articleUrl
     );
     const article = matchingLive ?? reconstructArticleFromBriefing(briefing);
+    if (activeTab === 'home' && selectedArticle === null) {
+      pushNavEntry();
+    }
     setSelectedArticle(article);
     setSelectedBriefingId(briefing.id);
     setSelectedAngleId(briefing.angleId);
@@ -754,15 +916,17 @@ export function App() {
   const hasApiKey = Boolean(settings.apiKey.trim());
   const showingArticleDetail = activeTab === 'home' && selectedArticle !== null;
 
+  const lazyFallback = (
+    <div className="page-content">
+      <div className="skeleton" style={{ height: 140, borderRadius: 24 }} />
+      <div className="skeleton" style={{ height: 220, borderRadius: 22 }} />
+    </div>
+  );
+
   return (
     <div className="app-outer">
       <div className={`app-shell ${player.briefingId ? 'has-miniplayer' : ''}`}>
-        {!ready ? (
-          <div className="page-content">
-            <div className="skeleton" style={{ height: 140, borderRadius: 24 }} />
-            <div className="skeleton" style={{ height: 220, borderRadius: 22 }} />
-          </div>
-        ) : showingArticleDetail && selectedArticle ? (
+        {showingArticleDetail && selectedArticle ? (
           <ArticleDetailView
             article={selectedArticle}
             briefing={activeArticleBriefing}
@@ -779,7 +943,7 @@ export function App() {
             isSendingChat={isSendingChat}
             chatError={chatError}
             directChatTurns={directChatByArticleId[selectedArticle.id] ?? []}
-            onBack={() => setSelectedArticle(null)}
+            onBack={closeArticleView}
             onSelectAngle={handleSelectAngle}
             onSelectLength={setSelectedLength}
             onRollRandomQuestion={handleRollRandomQuestion}
@@ -795,7 +959,7 @@ export function App() {
             onSelectCitation={handleSelectCitation}
             onToggleFavorite={handleToggleFavorite}
             onSendChat={handleSendChat}
-            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+            onOpenApiKeyModal={openApiKeyModal}
           />
         ) : activeTab === 'home' ? (
           <FeedView
@@ -815,39 +979,39 @@ export function App() {
             onSearchSubmit={handleSearchSubmit}
             onRefreshFeed={handleRefreshFeed}
             onOpenArticle={handleOpenArticle}
-            onAddTopic={() => {
-              setEditingTopic(null);
-              setTopicModalOpen(true);
-            }}
-            onEditTopic={(topic) => {
-              setEditingTopic(topic);
-              setTopicModalOpen(true);
-            }}
-            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+            onAddTopic={() => openTopicModal(null)}
+            onEditTopic={(topic) => openTopicModal(topic)}
+            onOpenApiKeyModal={openApiKeyModal}
           />
+        ) : !ready ? (
+          lazyFallback
         ) : activeTab === 'library' ? (
-          <LibraryView
-            briefings={briefings}
-            onOpenBriefing={handleOpenBriefingFromLibrary}
-            onPlayBriefing={(b) => handlePlayNative(b, 0)}
-            onToggleFavorite={handleToggleFavorite}
-            onDeleteBriefing={handleDeleteBriefing}
-          />
+          <Suspense fallback={lazyFallback}>
+            <LibraryView
+              briefings={briefings}
+              onOpenBriefing={handleOpenBriefingFromLibrary}
+              onPlayBriefing={(b) => handlePlayNative(b, 0)}
+              onToggleFavorite={handleToggleFavorite}
+              onDeleteBriefing={handleDeleteBriefing}
+            />
+          </Suspense>
         ) : (
-          <SettingsView
-            settings={settings}
-            canInstallPwa={canInstall}
-            onInstallPwa={() => {
-              void promptInstall();
-            }}
-            onUpdateSettings={updateSettings}
-            onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
-            onClearApiKey={() => updateSettings({ apiKey: '' })}
-            onResetUsage={() => setSettings((prev) => resetUsageStats(prev))}
-            onClearAudioCache={clearAudioCache}
-            onExportBackup={handleExportBackup}
-            onImportBackup={handleImportBackup}
-          />
+          <Suspense fallback={lazyFallback}>
+            <SettingsView
+              settings={settings}
+              canInstallPwa={canInstall}
+              onInstallPwa={() => {
+                void promptInstall();
+              }}
+              onUpdateSettings={updateSettings}
+              onOpenApiKeyModal={openApiKeyModal}
+              onClearApiKey={() => updateSettings({ apiKey: '' })}
+              onResetUsage={() => setSettings((prev) => resetUsageStats(prev))}
+              onClearAudioCache={clearAudioCache}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+            />
+          </Suspense>
         )}
 
         <div className="floating-dock">
@@ -858,31 +1022,31 @@ export function App() {
 
           <BottomNav
             activeTab={activeTab}
-            onSelectTab={(tab) => {
-              if (tab === 'home') {
-                setSelectedArticle(null);
-              }
-              setActiveTab(tab);
-            }}
+            onSelectTab={handleSelectTab}
           />
         </div>
 
-        <TopicModal
-          isOpen={topicModalOpen}
-          initialTopic={editingTopic}
-          onClose={() => {
-            setTopicModalOpen(false);
-            setEditingTopic(null);
-          }}
-          onSave={handleSaveTopic}
-        />
+        {topicModalOpen && (
+          <Suspense fallback={null}>
+            <TopicModal
+              isOpen={topicModalOpen}
+              initialTopic={editingTopic}
+              onClose={closeTopicModal}
+              onSave={handleSaveTopic}
+            />
+          </Suspense>
+        )}
 
-        <ApiKeyModal
-          isOpen={apiKeyModalOpen}
-          currentApiKey={settings.apiKey}
-          onClose={() => setApiKeyModalOpen(false)}
-          onSaveKey={handleSaveApiKey}
-        />
+        {apiKeyModalOpen && (
+          <Suspense fallback={null}>
+            <ApiKeyModal
+              isOpen={apiKeyModalOpen}
+              currentApiKey={settings.apiKey}
+              onClose={closeApiKeyModal}
+              onSaveKey={handleSaveApiKey}
+            />
+          </Suspense>
+        )}
       </div>
     </div>
   );

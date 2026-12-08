@@ -16,6 +16,7 @@ import { FollowUpChat } from '../components/FollowUpChat';
 import { LiveTranscript } from '../components/LiveTranscript';
 import { SourcesPanel } from '../components/SourcesPanel';
 import { BRIEFING_ANGLES } from '../data/angles';
+import { useHorizontalSwipe } from '../hooks/useHorizontalSwipe';
 import type { AudioPlayerState } from '../services/audio/audioController';
 import { buildSegmentsWithPrebuiltSources } from '../services/citations';
 import { articleToVerifiedSource } from '../services/liveFeedService';
@@ -142,13 +143,19 @@ export function ArticleDetailView({
   const displayedSources =
     briefing && briefing.sources.length > 0 ? briefing.sources : [articleSource];
 
+  const swipeBackRef = useHorizontalSwipe<HTMLDivElement>({
+    enabled: true,
+    thresholdPx: 72,
+    onSwipeRight: onBack,
+  });
+
   const publishedDateLabel = formatShortDate(article.publishedAt) || 'Actual';
   const hasDistinctExcerpt =
     Boolean(article.excerpt) &&
     article.excerpt.trim().toLowerCase() !== article.title.trim().toLowerCase();
 
   return (
-    <div className="detail-page">
+    <div ref={swipeBackRef} className="detail-page">
       <div className="detail-hero-wrap">
         <ArticleCover
           title={article.title}
@@ -257,7 +264,12 @@ export function ArticleDetailView({
             </div>
           </div>
 
-          <div className="chip-scroll" role="tablist" aria-label="Ángulos rápidos">
+          <div
+            className="chip-scroll"
+            data-horizontal-scroll="true"
+            role="tablist"
+            aria-label="Ángulos rápidos"
+          >
             {BRIEFING_ANGLES.map((angle) => {
               const isSelected = selectedAngleId === angle.id;
               return (

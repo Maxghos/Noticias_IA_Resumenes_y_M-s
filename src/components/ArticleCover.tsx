@@ -7,6 +7,7 @@ interface ArticleCoverProps {
   category: TopicCategory;
   imageUrl?: string;
   variant?: 'card' | 'hero';
+  priority?: boolean;
 }
 
 function getPublisherMonogram(publisher: string): string {
@@ -26,6 +27,7 @@ export function ArticleCover({
   category,
   imageUrl,
   variant = 'card',
+  priority = false,
 }: ArticleCoverProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -34,6 +36,7 @@ export function ArticleCover({
   }, [imageUrl]);
 
   const showImage = Boolean(imageUrl && !imgFailed);
+  const isHighPriority = variant === 'hero' || priority;
 
   return (
     <div className={`article-cover ${variant === 'hero' ? 'is-hero' : ''}`}>
@@ -43,7 +46,9 @@ export function ArticleCover({
             src={imageUrl}
             alt={title}
             className="article-cover-img"
-            loading={variant === 'hero' ? 'eager' : 'lazy'}
+            loading={isHighPriority ? 'eager' : 'lazy'}
+            decoding="async"
+            fetchPriority={isHighPriority ? 'high' : 'auto'}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
           />

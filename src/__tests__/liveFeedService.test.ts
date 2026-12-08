@@ -1,16 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   articleToVerifiedSource,
+  clearFeedRuntimeCache,
   extractImageFromRssItem,
   fetchLiveNewsFeed,
   mergeAndDedupeArticles,
   parseGoogleNewsTitle,
   stripHtmlToText,
+  type FeedProgressUpdate,
 } from '../services/liveFeedService';
 import type { NewsArticle } from '../types/models';
 
 describe('liveFeedService helpers and fetching', () => {
   afterEach(() => {
+    clearFeedRuntimeCache();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -199,5 +203,225 @@ describe('liveFeedService helpers and fetching', () => {
     expect(second.fromCache).toBe(true);
     expect(second.articles).toHaveLength(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('streams progressive onProgress update as soon as the fastest feed resolves', async () => {
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('bbci.co.uk')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            feed: { title: 'BBC Mundo' },
+            items: [
+              {
+                title: 'Primera noticia rápida de BBC Mundo',
+                link: 'https://www.bbc.com/mundo/fast-1',
+                pubDate: '2026-12-08 12:00:00',
+                thumbnail: 'https://ichef.bbci.co.uk/fast.jpg',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      await slowGate;
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          feed: { title: 'EL PAÍS' },
+          items: [
+            {
+              title: 'Segunda noticia más lenta de El País',
+              link: 'https://elpais.com/slow-2',
+              pubDate: '2026-12-08 11:00:00',
+              thumbnail: 'https://imagenes.elpais.com/slow.jpg',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const progressUpdates: FeedProgressUpdate[] = [];
+    const pending = fetchLiveNewsFeed({
+      sectionId: 'portada',
+      forceRefresh: true,
+      onProgress: (u) => progressUpdates.push(u),
+    });
+
+    // Wait a tick for fast BBC response while El Pais is still gated
+    await vi.waitFor(() => {
+      expect(progressUpdates.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(progressUpdates[0].articles).toHaveLength(1);
+    expect(progressUpdates[0].articles[0].title).toBe('Primera noticia rápida de BBC Mundo');
+    expect(progressUpdates[0].fromCache).toBe(false);
+
+    releaseSlow();
+    const finalRes = await pending;
+    expect(finalRes.articles).toHaveLength(2);
+    expect(progressUpdates).toHaveLength(2);
+  });
+
+  it('deduplicates concurrent in-flight requests for the same feedKey', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const fetchMock = vi.fn(async () => {
+      await gate;
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          feed: { title: 'Xataka' },
+          items: [
+            {
+              title: 'Chip de nueva generación entra en producción',
+              link: 'https://www.xataka.com/chip-nuevo',
+              pubDate: '2026-12-08 13:00:00',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const updatesA: FeedProgressUpdate[] = [];
+    const updatesB: FeedProgressUpdate[] = [];
+
+    const p1 = fetchLiveNewsFeed({
+      sectionId: 'tech',
+      onProgress: (u) => updatesA.push(u),
+    });
+    const p2 = fetchLiveNewsFeed({
+      sectionId: 'tech',
+      onProgress: (u) => updatesB.push(u),
+    });
+
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    // Section 'tech' has 2 RSS URLs; concurrent callers must share those exact 2 network calls
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(r1.articles).toHaveLength(1);
+    expect(r2.articles).toHaveLength(1);
+    expect(updatesA.length).toBeGreaterThanOrEqual(1);
+    expect(updatesB.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('triggers HN Algolia immediately when Google News Search returns 503 without duplicating GDELT', async () => {
+    let gdeltCallCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('api.rss2json.com')) {
+        return new Response('{"status":"error"}', { status: 503 });
+      }
+      if (url.includes('api.gdeltproject.org')) {
+        gdeltCallCount += 1;
+        return new Response('Rate limit plain text', { status: 200 });
+      }
+      if (url.includes('hn.algolia.com')) {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                objectID: '999',
+                title: 'Open source LLM benchmark update',
+                url: 'https://example.org/llm-bench',
+                created_at: '2026-12-08T13:10:00.000Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchLiveNewsFeed({
+      query: 'open source llm',
+      category: 'tech',
+      forceRefresh: true,
+    });
+
+    expect(res.articles).toHaveLength(1);
+    expect(res.articles[0].feedOrigin).toBe('hn');
+    expect(res.articles[0].title).toBe('Open source LLM benchmark update');
+    expect(gdeltCallCount).toBe(1);
+  });
+
+  it('emits stale cache immediately (SWR) and updates asynchronously when cache is past 10 minutes', async () => {
+    let version = 1;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('ciencia')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            feed: { title: 'BBC Ciencia' },
+            items: [
+              {
+                title:
+                  version === 1
+                    ? 'Noticia científica en caché v1'
+                    : 'Noticia científica actualizada v2',
+                link:
+                  version === 1
+                    ? 'https://www.bbc.com/mundo/ciencia-v1'
+                    : 'https://www.bbc.com/mundo/ciencia-v2',
+                pubDate:
+                  version === 1 ? '2026-12-08 10:00:00' : '2026-12-08 14:00:00',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{"status":"error"}', { status: 500 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Seed initial memory cache at t = 0
+    const initial = await fetchLiveNewsFeed({
+      sectionId: 'science',
+      forceRefresh: true,
+    });
+    expect(initial.articles).toHaveLength(1);
+    expect(initial.articles[0].title).toBe('Noticia científica en caché v1');
+
+    // 2. Advance clock 15 minutes (stale > 10m, < 24h) and switch payload to v2
+    version = 2;
+    nowSpy.mockReturnValue(1_700_000_000_000 + 15 * 60 * 1000);
+
+    const swrUpdates: FeedProgressUpdate[] = [];
+    const refreshed = await fetchLiveNewsFeed({
+      sectionId: 'science',
+      onProgress: (u) => swrUpdates.push(u),
+    });
+
+    expect(swrUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(swrUpdates[0].fromCache).toBe(true);
+    expect(swrUpdates[0].articles[0].title).toBe('Noticia científica en caché v1');
+    expect(refreshed.fromCache).toBe(false);
+    expect(refreshed.articles.some((a) => a.title === 'Noticia científica actualizada v2')).toBe(
+      true
+    );
   });
 });

@@ -4,7 +4,14 @@ export type TopicCategory =
   | 'economy'
   | 'science'
   | 'society'
+  | 'sports'
   | 'general';
+
+export type FreshnessWindow = '24h' | '7d' | '30d';
+
+export type FeedSortMode = 'best' | 'newest';
+
+export type CredibilityTier = 'verified' | 'standard' | 'low';
 
 export type TopicTint =
   | 'indigo'
@@ -34,6 +41,10 @@ export interface Topic {
   id: string;
   title: string;
   subtitle?: string;
+  keywords?: string[];
+  excludeKeywords?: string[];
+  freshness?: FreshnessWindow;
+  verifiedOnly?: boolean;
   category: TopicCategory;
   tint: TopicTint;
   pinned: boolean;
@@ -54,7 +65,10 @@ export interface NewsArticle {
   publishedAt: string;
   publishedYear?: string;
   category: TopicCategory;
-  feedOrigin: 'rss' | 'gdelt' | 'hn';
+  feedOrigin: 'rss' | 'bing' | 'gdelt' | 'hn';
+  credibilityTier?: CredibilityTier;
+  corroboratedCount?: number;
+  relevanceScore?: number;
   apa7: string;
 }
 

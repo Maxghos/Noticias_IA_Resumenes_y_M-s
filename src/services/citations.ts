@@ -27,14 +27,46 @@ export interface GeminiGroundingMetadata {
 const KNOWN_PUBLISHERS: Record<string, string> = {
   'reuters.com': 'Reuters',
   'apnews.com': 'Associated Press',
+  'efe.com': 'Agencia EFE',
   'bbc.com': 'BBC News',
   'bbc.co.uk': 'BBC News',
   'elpais.com': 'El País',
+  'cincodias.elpais.com': 'Cinco Días',
   'elmundo.es': 'El Mundo',
+  'expansion.com': 'Expansión',
+  'eleconomista.es': 'El Economista',
+  'france24.com': 'France 24',
+  'dw.com': 'DW Español',
+  'euronews.com': 'Euronews',
   'infobae.com': 'Infobae',
   'xataka.com': 'Xataka',
   'hipertextual.com': 'Hipertextual',
   'genbeta.com': 'Genbeta',
+  'espn.com': 'ESPN',
+  'espn.cl': 'ESPN',
+  'espn.com.ar': 'ESPN',
+  'espn.com.mx': 'ESPN',
+  'espn.com.co': 'ESPN',
+  'lanacion.com.ar': 'La Nación',
+  'clarin.com': 'Clarín',
+  'biobiochile.cl': 'BioBioChile',
+  'emol.com': 'Emol',
+  'latercera.com': 'La Tercera',
+  'cooperativa.cl': 'Cooperativa',
+  'encancha.cl': 'En Cancha',
+  'adnradio.cl': 'ADN Radio',
+  'marca.com': 'Marca',
+  'as.com': 'AS',
+  'mundodeportivo.com': 'Mundo Deportivo',
+  'sport.es': 'Sport',
+  'tycsports.com': 'TyC Sports',
+  'ole.com.ar': 'Olé',
+  'goal.com': 'Goal',
+  'bolavip.com': 'Bolavip',
+  'elcomercio.pe': 'El Comercio',
+  'eluniversal.com.mx': 'El Universal',
+  'bloomberglinea.com': 'Bloomberg Línea',
+  'mundiario.com': 'Mundiario',
   'techcrunch.com': 'TechCrunch',
   'theverge.com': 'The Verge',
   'wired.com': 'Wired',
@@ -56,7 +88,82 @@ const KNOWN_PUBLISHERS: Record<string, string> = {
   'ai.google.dev': 'Google AI for Developers',
   'github.com': 'GitHub',
   'wikipedia.org': 'Wikipedia',
+  'msn.com': 'MSN Deportes',
 };
+
+const NON_EDITORIAL_KNOWN_DOMAINS = new Set([
+  'github.com',
+  'wikipedia.org',
+  'msn.com',
+  'arxiv.org',
+]);
+
+export const TRUSTED_NEWS_DOMAINS: ReadonlySet<string> = new Set(
+  Object.keys(KNOWN_PUBLISHERS).filter((d) => !NON_EDITORIAL_KNOWN_DOMAINS.has(d))
+);
+
+export function isKnownPublisherDomain(domain: string): boolean {
+  const clean = domain.replace(/^www\./i, '').toLowerCase();
+  if (KNOWN_PUBLISHERS[clean]) return true;
+  for (const known of Object.keys(KNOWN_PUBLISHERS)) {
+    if (clean === known || clean.endsWith(`.${known}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isTrustedNewsDomain(domain: string): boolean {
+  const clean = domain.replace(/^www\./i, '').toLowerCase();
+  if (!clean) return false;
+  if (TRUSTED_NEWS_DOMAINS.has(clean)) return true;
+  for (const trusted of TRUSTED_NEWS_DOMAINS) {
+    if (clean === trusted || clean.endsWith(`.${trusted}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function unwrapArticleUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (host === 'bing.com' || host.endsWith('.bing.com')) &&
+      parsed.pathname.toLowerCase().includes('/news/apiclick')
+    ) {
+      const inner = parsed.searchParams.get('url');
+      if (inner && /^https?:\/\//i.test(inner.trim())) {
+        return inner.trim();
+      }
+    }
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function cleanFeedTitle(rawFeedTitle?: string): string {
+  if (!rawFeedTitle) return '';
+  const stripped = rawFeedTitle.trim();
+  if (!stripped) return '';
+  const lower = stripped.toLowerCase();
+  if (
+    lower.includes('google news') ||
+    lower.includes('google noticias') ||
+    lower.startsWith('bing') ||
+    lower.includes('yahoo news') ||
+    lower.includes('yahoo noticias')
+  ) {
+    return '';
+  }
+  const part = stripped.split(/\s+[-|:]\s+|:\s+/)[0]?.trim() ?? '';
+  if (!part || part.length > 36) return '';
+  return part;
+}
 
 export function extractDomain(url: string, fallbackTitle?: string): string {
   try {

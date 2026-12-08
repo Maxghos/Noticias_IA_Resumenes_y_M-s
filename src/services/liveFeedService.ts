@@ -1,14 +1,30 @@
 import type {
+  FeedSortMode,
+  FreshnessWindow,
   NewsArticle,
   TopicCategory,
   VerifiedSource,
 } from '../types/models';
 import {
+  cleanFeedTitle,
   extractDomain,
   extractPublisherName,
   formatApa7Reference,
+  isKnownPublisherDomain,
+  unwrapArticleUrl,
 } from './citations';
 import { buildGdeltQuery, parseGdeltSeenDate } from './freeNewsSearch';
+import {
+  annotateCorroboration,
+  evaluateArticleCredibility,
+  rankAndFilterArticles,
+} from './newsCredibility';
+import {
+  buildBingNewsRssUrl,
+  buildSearchPlan,
+  normalizeQueryText,
+  type SearchPlan,
+} from './newsQueryEngine';
 import {
   getAllCachedFeeds,
   getCachedFeed,
@@ -16,7 +32,7 @@ import {
 } from '../storage/db';
 import { shouldSaveData } from '../utils/platform';
 
-export type FeedSectionId = 'portada' | 'tech' | 'economy' | 'science';
+export type FeedSectionId = 'portada' | 'tech' | 'economy' | 'science' | 'sports';
 
 export interface FeedSection {
   id: FeedSectionId;
@@ -77,6 +93,17 @@ export const FEED_SECTIONS: FeedSection[] = [
       'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/ciencia/portada',
     ],
     fallbackQuery: 'ciencia energia espacio',
+  },
+  {
+    id: 'sports',
+    emoji: '⚽',
+    label: 'Deportes',
+    category: 'sports',
+    rssUrls: [
+      'https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/deportes/portada',
+      'https://feeds.as.com/mrss-s/pages/as/site/as.com/section/futbol/portada/',
+    ],
+    fallbackQuery: 'futbol deportes resultados',
   },
 ];
 
@@ -310,21 +337,33 @@ async function fetchRssViaRss2Json(
     if (json.status !== 'ok' || !Array.isArray(json.items)) return [];
 
     const retrievedAt = new Date().toISOString();
-    const isGoogleNewsFeed = rssUrl.includes('news.google.com');
-    const feedTitle = json.feed?.title?.split(' - ')[0]?.trim() || '';
+    const rawFeedTitleLower = (json.feed?.title ?? '').toLowerCase();
+    const isGoogleNewsFeed =
+      rssUrl.includes('news.google.com') ||
+      rawFeedTitleLower.includes('google news') ||
+      rawFeedTitleLower.includes('google noticias');
+    const isBingFeed = rssUrl.includes('bing.com/news') && !isGoogleNewsFeed;
+    const feedTitle = cleanFeedTitle(json.feed?.title);
 
     const out: NewsArticle[] = [];
     for (const item of json.items) {
-      const link = item.link?.trim();
+      const rawLink = item.link?.trim();
       const rawTitle = item.title?.trim();
-      if (!link || !rawTitle) continue;
+      if (!rawLink || !rawTitle) continue;
+
+      const link = unwrapArticleUrl(rawLink);
+      if (!link) continue;
 
       const domain = extractDomain(link);
-      const fallbackPub =
-        (!isGoogleNewsFeed && feedTitle) || extractPublisherName(domain);
+      const mappedPublisher = extractPublisherName(domain);
+      const directPub =
+        isKnownPublisherDomain(domain) || !feedTitle ? mappedPublisher : feedTitle;
+
       const { title, publisher } = isGoogleNewsFeed
-        ? parseGoogleNewsTitle(rawTitle, fallbackPub)
-        : { title: stripHtmlToText(rawTitle), publisher: fallbackPub };
+        ? parseGoogleNewsTitle(rawTitle, mappedPublisher)
+        : isBingFeed
+          ? { title: stripHtmlToText(rawTitle), publisher: mappedPublisher }
+          : { title: stripHtmlToText(rawTitle), publisher: directPub };
 
       if (!title) continue;
 
@@ -338,6 +377,12 @@ async function fetchRssViaRss2Json(
 
       const { iso, year } = normalizePubDate(item.pubDate);
       const imageUrl = extractImageFromRssItem(item);
+      const credibility = evaluateArticleCredibility({
+        title,
+        domain,
+        publisher,
+        url: link,
+      });
 
       out.push({
         id: makeArticleId(link),
@@ -350,7 +395,8 @@ async function fetchRssViaRss2Json(
         publishedAt: iso,
         publishedYear: year,
         category,
-        feedOrigin: 'rss',
+        feedOrigin: isBingFeed ? 'bing' : 'rss',
+        credibilityTier: credibility.tier,
         apa7: formatApa7Reference({
           title,
           publisher,
@@ -407,6 +453,12 @@ async function fetchGdeltFeed(
       const imageUrl = isUsableImageUrl(art.socialimage)
         ? art.socialimage!.trim()
         : undefined;
+      const credibility = evaluateArticleCredibility({
+        title,
+        domain,
+        publisher,
+        url,
+      });
 
       out.push({
         id: makeArticleId(url),
@@ -420,6 +472,7 @@ async function fetchGdeltFeed(
         publishedYear: year,
         category,
         feedOrigin: 'gdelt',
+        credibilityTier: credibility.tier,
         apa7: formatApa7Reference({
           title,
           publisher,
@@ -475,6 +528,12 @@ async function fetchHackerNewsFallback(
         publishedYear: year,
         category,
         feedOrigin: 'hn',
+        credibilityTier: evaluateArticleCredibility({
+          title,
+          domain,
+          publisher,
+          url,
+        }).tier,
         apa7: formatApa7Reference({
           title,
           publisher,
@@ -491,9 +550,27 @@ async function fetchHackerNewsFallback(
 }
 
 export function mergeAndDedupeArticles(lists: NewsArticle[][]): NewsArticle[] {
-  const seenUrls = new Set<string>();
-  const seenTitlePrefixes = new Set<string>();
+  const urlToIndex = new Map<string, number>();
+  const titlePrefixToIndex = new Map<string, number>();
   const combined: NewsArticle[] = [];
+
+  const upgradeDuplicate = (idx: number, dup: NewsArticle) => {
+    const cur = combined[idx];
+    if (!cur.imageUrl && dup.imageUrl) {
+      combined[idx] = { ...cur, imageUrl: dup.imageUrl };
+    }
+    const updated = combined[idx];
+    if (dup.credibilityTier === 'verified' && updated.credibilityTier !== 'verified') {
+      combined[idx] = {
+        ...updated,
+        publisher: dup.publisher,
+        domain: dup.domain,
+        url: dup.url,
+        credibilityTier: dup.credibilityTier,
+        apa7: dup.apa7,
+      };
+    }
+  };
 
   for (const list of lists) {
     for (const art of list) {
@@ -504,11 +581,23 @@ export function mergeAndDedupeArticles(lists: NewsArticle[][]): NewsArticle[] {
         .replace(/[^a-z0-9áéíóúñ]/gi, '')
         .slice(0, 42);
 
-      if (seenUrls.has(normUrl)) continue;
-      if (titlePrefix.length >= 16 && seenTitlePrefixes.has(titlePrefix)) continue;
+      const urlMatch = urlToIndex.get(normUrl);
+      if (urlMatch !== undefined) {
+        upgradeDuplicate(urlMatch, art);
+        continue;
+      }
 
-      seenUrls.add(normUrl);
-      if (titlePrefix.length >= 16) seenTitlePrefixes.add(titlePrefix);
+      if (titlePrefix.length >= 16) {
+        const titleMatch = titlePrefixToIndex.get(titlePrefix);
+        if (titleMatch !== undefined) {
+          upgradeDuplicate(titleMatch, art);
+          continue;
+        }
+      }
+
+      const idx = combined.length;
+      urlToIndex.set(normUrl, idx);
+      if (titlePrefix.length >= 16) titlePrefixToIndex.set(titlePrefix, idx);
       combined.push(art);
     }
   }
@@ -525,18 +614,21 @@ export function mergeAndDedupeArticles(lists: NewsArticle[][]): NewsArticle[] {
   });
 }
 
-function normalizeSearchText(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
+export async function searchCachedArticles(
+  queryOrPlan: SearchPlan | string
+): Promise<NewsArticle[]> {
+  const plan =
+    typeof queryOrPlan === 'string'
+      ? buildSearchPlan({ query: queryOrPlan })
+      : queryOrPlan;
 
-export async function searchCachedArticles(query: string): Promise<NewsArticle[]> {
-  const tokens = normalizeSearchText(query)
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 2);
-  if (tokens.length === 0) return [];
+  const normPrimary = normalizeQueryText(plan.primaryQuery);
+  const aliasNorms = plan.aliasTerms.map(normalizeQueryText).filter(Boolean);
+  const excludeNorms = plan.excludeTerms.map(normalizeQueryText).filter(Boolean);
+
+  if (plan.primaryTokens.length === 0 && aliasNorms.length === 0 && !normPrimary) {
+    return [];
+  }
 
   const allPool: NewsArticle[][] = [];
   for (const entry of memoryFeedCache.values()) {
@@ -548,29 +640,30 @@ export async function searchCachedArticles(query: string): Promise<NewsArticle[]
   }
 
   const dedupedPool = mergeAndDedupeArticles(allPool);
-  const scored: Array<{ score: number; article: NewsArticle }> = [];
+  const candidates: NewsArticle[] = [];
 
   for (const art of dedupedPool) {
-    const haystack = normalizeSearchText(
-      `${art.title} ${art.excerpt} ${art.publisher}`
+    const haystack = normalizeQueryText(
+      `${art.title} ${art.excerpt} ${art.publisher} ${art.domain}`
     );
-    let score = 0;
-    for (const token of tokens) {
-      if (haystack.includes(token)) {
-        score += 1;
-      }
+    if (excludeNorms.some((ex) => haystack.includes(ex))) {
+      continue;
     }
-    if (score > 0) {
-      scored.push({ score, article: art });
+
+    const matchesPrimaryPhrase = Boolean(normPrimary && haystack.includes(normPrimary));
+    const matchesAlias = aliasNorms.some((alias) => haystack.includes(alias));
+    let tokenMatches = 0;
+    for (const tok of plan.primaryTokens) {
+      if (haystack.includes(tok)) tokenMatches += 1;
+    }
+    const minTokens = Math.max(1, Math.ceil(plan.primaryTokens.length * 0.6));
+
+    if (matchesPrimaryPhrase || matchesAlias || tokenMatches >= minTokens) {
+      candidates.push(art);
     }
   }
 
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return b.article.publishedAt.localeCompare(a.article.publishedAt);
-  });
-
-  return scored.slice(0, 15).map((s) => s.article);
+  return rankAndFilterArticles(candidates, { plan, sortMode: 'best' }).slice(0, 15);
 }
 
 function attachInflightListener(
@@ -598,18 +691,37 @@ function attachInflightListener(
 export async function fetchLiveNewsFeed(params: {
   sectionId?: FeedSectionId;
   query?: string;
+  topicTitle?: string;
+  keywords?: string[];
+  subtitle?: string;
+  excludeKeywords?: string[];
+  freshness?: FreshnessWindow;
+  verifiedOnly?: boolean;
+  sortMode?: FeedSortMode;
   category?: TopicCategory;
   forceRefresh?: boolean;
   onProgress?: ProgressCallback;
   signal?: AbortSignal;
 }): Promise<{ articles: NewsArticle[]; fromCache: boolean; feedKey: string }> {
   const trimmedQuery = params.query?.trim();
+  const trimmedTopicTitle = params.topicTitle?.trim();
+  const isSearchMode = Boolean(trimmedQuery || trimmedTopicTitle);
   const section =
     FEED_SECTIONS.find((s) => s.id === params.sectionId) ?? FEED_SECTIONS[0];
-  const category = params.category ?? (trimmedQuery ? 'general' : section.category);
-  const feedKey = trimmedQuery
-    ? `query:${trimmedQuery.toLowerCase()}`
-    : `section:${section.id}`;
+  const category = params.category ?? (isSearchMode ? 'general' : section.category);
+
+  const searchPlan = isSearchMode
+    ? buildSearchPlan({
+        query: trimmedQuery,
+        topicTitle: trimmedTopicTitle,
+        keywords: params.keywords,
+        subtitle: params.subtitle,
+        excludeKeywords: params.excludeKeywords,
+        freshness: params.freshness,
+      })
+    : undefined;
+
+  const feedKey = searchPlan ? searchPlan.cacheKey : `section:${section.id}`;
 
   if (params.signal?.aborted) {
     return { articles: [], fromCache: false, feedKey };
@@ -659,8 +771,8 @@ export async function fetchLiveNewsFeed(params: {
           isPartial: true,
         });
       }
-    } else if (trimmedQuery) {
-      const localMatches = await searchCachedArticles(trimmedQuery);
+    } else if (searchPlan) {
+      const localMatches = await searchCachedArticles(searchPlan);
       if (params.signal?.aborted) {
         return { articles: [], fromCache: false, feedKey };
       }
@@ -710,40 +822,91 @@ export async function fetchLiveNewsFeed(params: {
     feedKey: string;
   }> => {
     const collectedLists: NewsArticle[][] = [];
-    let latestMerged: NewsArticle[] = [];
+    let latestProcessed: NewsArticle[] = [];
+
+    const finalizeList = (rawMerged: NewsArticle[]): NewsArticle[] => {
+      if (searchPlan) {
+        return rankAndFilterArticles(rawMerged, {
+          plan: searchPlan,
+          sortMode: params.sortMode ?? 'best',
+          verifiedOnly: params.verifiedOnly,
+          freshness: params.freshness ?? searchPlan.freshness,
+        });
+      }
+      return annotateCorroboration(rawMerged);
+    };
 
     const pushList = (items: NewsArticle[]) => {
       if (items.length === 0) return;
       collectedLists.push(items);
-      latestMerged = mergeAndDedupeArticles(collectedLists);
-      inflightPartials.set(feedKey, latestMerged);
-      notifyListeners(latestMerged, false, true);
+      const merged = mergeAndDedupeArticles(collectedLists);
+      latestProcessed = finalizeList(merged);
+      inflightPartials.set(feedKey, latestProcessed);
+      notifyListeners(latestProcessed, false, true);
     };
 
-    if (trimmedQuery) {
-      const googleNewsRss = `https://news.google.com/rss/search?q=${encodeURIComponent(
-        trimmedQuery
-      )}&hl=es-419&gl=CL&ceid=CL:es-419`;
-
-      const rssWithImmediateHnFallback = fetchRssViaRss2Json(
-        googleNewsRss,
-        category
-      ).then(async (rssItems) => {
-        if (rssItems.length > 0) {
-          pushList(rssItems);
-          return;
-        }
-        const hnItems = await fetchHackerNewsFallback(trimmedQuery, category);
-        pushList(hnItems);
-      });
-
-      const gdeltTask = fetchGdeltFeed(trimmedQuery, category, 7, 10).then(
-        (gdeltItems) => {
-          pushList(gdeltItems);
-        }
+    if (searchPlan && searchPlan.primaryQuery) {
+      const bingPrimaryUrl = buildBingNewsRssUrl(
+        searchPlan.primaryQuery,
+        searchPlan.freshness
       );
+      const bingTasks: Array<Promise<NewsArticle[]>> = [
+        fetchRssViaRss2Json(bingPrimaryUrl, category).then((items) => {
+          pushList(items);
+          return items;
+        }),
+      ];
 
-      await Promise.allSettled([rssWithImmediateHnFallback, gdeltTask]);
+      if (searchPlan.secondaryQuery) {
+        const bingSecondaryUrl = buildBingNewsRssUrl(
+          searchPlan.secondaryQuery,
+          searchPlan.freshness
+        );
+        bingTasks.push(
+          fetchRssViaRss2Json(bingSecondaryUrl, category).then((items) => {
+            pushList(items);
+            return items;
+          })
+        );
+      }
+
+      const settledBing = await Promise.all(bingTasks);
+      const bingCount = settledBing.reduce((acc, list) => acc + list.length, 0);
+
+      if (latestProcessed.length < 3 || bingCount < 3) {
+        const gdeltDays =
+          searchPlan.freshness === '24h'
+            ? 2
+            : searchPlan.freshness === '30d'
+              ? 30
+              : 7;
+
+        const gdeltFallbackTask = fetchGdeltFeed(
+          searchPlan.primaryQuery,
+          category,
+          gdeltDays,
+          10
+        ).then((gdeltItems) => {
+          pushList(gdeltItems);
+          return gdeltItems;
+        });
+
+        const shouldRunImmediateHn =
+          bingCount === 0 && (category === 'tech' || category === 'science');
+
+        if (shouldRunImmediateHn) {
+          const hnTask = fetchHackerNewsFallback(
+            searchPlan.primaryQuery,
+            category
+          ).then((hnItems) => {
+            pushList(hnItems);
+            return hnItems;
+          });
+          await Promise.allSettled([gdeltFallbackTask, hnTask]);
+        } else {
+          await gdeltFallbackTask;
+        }
+      }
     } else {
       const rssTasks = section.rssUrls.map((rssUrl) =>
         fetchRssViaRss2Json(rssUrl, category).then((items) => {
@@ -752,7 +915,7 @@ export async function fetchLiveNewsFeed(params: {
       );
       await Promise.allSettled(rssTasks);
 
-      if (latestMerged.length === 0) {
+      if (latestProcessed.length === 0) {
         const gdeltList = await fetchGdeltFeed(
           section.fallbackQuery || section.label,
           category,
@@ -762,7 +925,10 @@ export async function fetchLiveNewsFeed(params: {
         pushList(gdeltList);
       }
 
-      if (latestMerged.length === 0) {
+      if (
+        latestProcessed.length === 0 &&
+        (section.id === 'tech' || section.id === 'science')
+      ) {
         const hnList = await fetchHackerNewsFallback(
           section.fallbackQuery || 'AI technology',
           category
@@ -771,13 +937,13 @@ export async function fetchLiveNewsFeed(params: {
       }
     }
 
-    if (latestMerged.length > 0) {
+    if (latestProcessed.length > 0) {
       memoryFeedCache.set(feedKey, {
         fetchedAt: Date.now(),
-        articles: latestMerged,
+        articles: latestProcessed,
       });
-      await saveCachedFeed(feedKey, latestMerged);
-      return { articles: latestMerged, fromCache: false, feedKey };
+      await saveCachedFeed(feedKey, latestProcessed);
+      return { articles: latestProcessed, fromCache: false, feedKey };
     }
 
     if (fallbackArticlesSnapshot && fallbackArticlesSnapshot.length > 0) {
@@ -811,7 +977,7 @@ export function prefetchFeedSections(activeSectionId: FeedSectionId): () => void
   let cancelled = false;
 
   remaining.forEach((sec, idx) => {
-    const delayMs = 1100 + idx * 1300;
+    const delayMs = 1500 + idx * 1700;
     const timer = window.setTimeout(() => {
       if (cancelled || shouldSaveData()) return;
       void fetchLiveNewsFeed({ sectionId: sec.id }).catch(() => {});

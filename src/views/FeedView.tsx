@@ -11,6 +11,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -21,7 +22,16 @@ import {
   useHorizontalSwipe,
 } from '../hooks/useHorizontalSwipe';
 import { FEED_SECTIONS, type FeedSectionId } from '../services/liveFeedService';
-import type { Briefing, NewsArticle, Topic, TopicCategory } from '../types/models';
+import { rankAndFilterArticles } from '../services/newsCredibility';
+import { buildSearchPlan, parseKeywordList } from '../services/newsQueryEngine';
+import type {
+  Briefing,
+  FeedSortMode,
+  FreshnessWindow,
+  NewsArticle,
+  Topic,
+  TopicCategory,
+} from '../types/models';
 import { formatShortDate } from '../utils/time';
 
 interface FeedViewProps {
@@ -30,6 +40,9 @@ interface FeedViewProps {
   activeSectionId: FeedSectionId;
   activeTopicId: string | null;
   searchQuery: string;
+  freshness: FreshnessWindow;
+  sortMode: FeedSortMode;
+  verifiedOnly: boolean;
   isLoadingFeed: boolean;
   feedError: string | null;
   feedFromCache: boolean;
@@ -39,6 +52,9 @@ interface FeedViewProps {
   onSelectTopicFilter: (topic: Topic) => void;
   onSearchChange: (q: string) => void;
   onSearchSubmit: (q: string) => void;
+  onChangeFreshness: (freshness: FreshnessWindow) => void;
+  onChangeSortMode: (sortMode: FeedSortMode) => void;
+  onToggleVerifiedOnly: () => void;
   onRefreshFeed: () => void;
   onOpenArticle: (article: NewsArticle) => void;
   onAddTopic: () => void;
@@ -46,7 +62,7 @@ interface FeedViewProps {
   onOpenApiKeyModal: () => void;
 }
 
-type QuickFilterMode = 'all' | 'saved' | 'rss';
+type QuickFilterMode = 'all' | 'saved';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -72,6 +88,8 @@ function getCategoryHashtag(category: TopicCategory): string {
       return '#Economia';
     case 'science':
       return '#Ciencia';
+    case 'sports':
+      return '#Deportes';
     case 'person':
       return '#Lideres';
     case 'society':
@@ -108,6 +126,9 @@ export function FeedView({
   activeSectionId,
   activeTopicId,
   searchQuery,
+  freshness,
+  sortMode,
+  verifiedOnly,
   isLoadingFeed,
   feedError,
   feedFromCache,
@@ -117,6 +138,9 @@ export function FeedView({
   onSelectTopicFilter,
   onSearchChange,
   onSearchSubmit,
+  onChangeFreshness,
+  onChangeSortMode,
+  onToggleVerifiedOnly,
   onRefreshFeed,
   onOpenArticle,
   onAddTopic,
@@ -133,15 +157,57 @@ export function FeedView({
   const pinnedTopics = topics.filter((t) => t.pinned);
   const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
 
+  const activeKeywords = useMemo(() => {
+    if (!activeTopic) return [];
+    return activeTopic.keywords && activeTopic.keywords.length > 0
+      ? activeTopic.keywords
+      : parseKeywordList(activeTopic.subtitle);
+  }, [activeTopic]);
+
+  const activeExcludes = useMemo(() => {
+    if (!activeTopic) return [];
+    return activeTopic.excludeKeywords ?? [];
+  }, [activeTopic]);
+
+  const activeSearchPlan = useMemo(() => {
+    if (!activeTopic && !searchQuery.trim()) return undefined;
+    return buildSearchPlan({
+      query: searchQuery,
+      topicTitle: activeTopic?.title,
+      keywords: activeTopic?.keywords,
+      subtitle: activeTopic?.subtitle,
+      excludeKeywords: activeTopic?.excludeKeywords,
+      freshness,
+    });
+  }, [activeTopic, searchQuery, freshness]);
+
   const filteredArticles = useMemo(() => {
-    if (quickFilter === 'saved') {
-      return articles.filter((a) => Boolean(briefingsByArticleId[a.id]));
+    const basePool =
+      quickFilter === 'saved'
+        ? articles.filter((a) => Boolean(briefingsByArticleId[a.id]))
+        : articles;
+
+    if (basePool.length === 0) return [];
+    if (!activeSearchPlan && !verifiedOnly && sortMode === 'newest' && freshness === '7d') {
+      return [...basePool].sort((a, b) =>
+        b.publishedAt.localeCompare(a.publishedAt)
+      );
     }
-    if (quickFilter === 'rss') {
-      return articles.filter((a) => a.feedOrigin === 'rss');
-    }
-    return articles;
-  }, [articles, briefingsByArticleId, quickFilter]);
+    return rankAndFilterArticles(basePool, {
+      plan: activeSearchPlan,
+      sortMode,
+      verifiedOnly,
+      freshness,
+    });
+  }, [
+    articles,
+    briefingsByArticleId,
+    quickFilter,
+    activeSearchPlan,
+    verifiedOnly,
+    sortMode,
+    freshness,
+  ]);
 
   const activeFeedLabel = searchQuery.trim()
     ? `Resultados: "${searchQuery.trim()}"`
@@ -154,10 +220,10 @@ export function FeedView({
       ? 'Titulares de hoy'
       : activeFeedLabel;
 
-  const heroHeadline = searchQuery.trim()
-    ? `Resultados: "${searchQuery.trim()}"`
-    : activeTopic
-      ? activeTopic.title
+  const heroHeadline = activeTopic
+    ? activeTopic.title
+    : searchQuery.trim()
+      ? `Resultados: "${searchQuery.trim()}"`
       : 'Descubre las noticias de hoy';
 
   const topArticles = filteredArticles.slice(0, 5);
@@ -167,7 +233,17 @@ export function FeedView({
   useEffect(() => {
     setActiveSlide(0);
     carouselRef.current?.scrollTo({ left: 0, behavior: 'auto' });
-  }, [activeSectionId, activeTopicId, searchQuery, quickFilter, topArticlesKey, carouselRef]);
+  }, [
+    activeSectionId,
+    activeTopicId,
+    searchQuery,
+    quickFilter,
+    verifiedOnly,
+    freshness,
+    sortMode,
+    topArticlesKey,
+    carouselRef,
+  ]);
 
   useEffect(() => {
     const el = carouselRef.current;
@@ -321,7 +397,11 @@ export function FeedView({
                 id="feed-search-input"
                 type="search"
                 className="feed-dark-input"
-                placeholder="Buscar noticia, artículo o tema..."
+                placeholder={
+                  activeTopic
+                    ? `Nuevo tema o -excluir ruido en ${activeTopic.title}...`
+                    : 'Buscar tema, alias o -excluir...'
+                }
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
               />
@@ -345,43 +425,160 @@ export function FeedView({
               id="feed-filter-toggle-btn"
               type="button"
               className={`feed-sliders-btn ${
-                filtersOpen || quickFilter !== 'all' ? 'is-active' : ''
+                filtersOpen ||
+                quickFilter !== 'all' ||
+                verifiedOnly ||
+                freshness !== '7d' ||
+                sortMode !== 'best'
+                  ? 'is-active'
+                  : ''
               }`}
               onClick={() => setFiltersOpen((v) => !v)}
               aria-expanded={filtersOpen}
-              aria-label="Filtros rápidos de origen"
-              title="Filtros rápidos (0 tokens)"
+              aria-label="Controles de actualidad, veracidad y orden"
+              title="Actualidad, veracidad y orden (0 tokens)"
             >
               <SlidersHorizontal size={18} />
             </button>
           </form>
 
-          {filtersOpen && (
+          {activeTopic && (
             <div
-              className="feed-quickfilter-row"
+              className="feed-active-meta-strip"
               data-horizontal-scroll="true"
-              role="group"
-              aria-label="Filtrar titulares"
+              aria-label="Metadatos del tema activo"
             >
-              {(
-                [
-                  { id: 'all', label: 'Todas' },
-                  { id: 'saved', label: 'Con resumen IA' },
-                  { id: 'rss', label: 'Medios RSS' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  id={`feed-quickfilter-${opt.id}`}
-                  type="button"
-                  className={`feed-quickfilter-pill ${
-                    quickFilter === opt.id ? 'is-active' : ''
-                  }`}
-                  onClick={() => setQuickFilter(opt.id)}
-                >
-                  {opt.label}
-                </button>
+              {activeKeywords.map((kw) => (
+                <span key={kw} className="feed-active-meta-pill">
+                  #{kw}
+                </span>
               ))}
+              {activeExcludes.map((ex) => (
+                <span key={ex} className="feed-active-meta-pill is-exclude">
+                  -{ex}
+                </span>
+              ))}
+              <span className="feed-active-meta-pill">
+                {freshness === '24h' ? '24 h' : freshness === '30d' ? '30 días' : '7 días'}
+              </span>
+              <button
+                type="button"
+                className="feed-active-meta-pill is-edit"
+                onClick={() => onEditTopic(activeTopic)}
+              >
+                <Pencil size={11} />
+                <span>Metadatos</span>
+              </button>
+            </div>
+          )}
+
+          {filtersOpen && (
+            <div className="feed-filter-drawer" aria-label="Controles de búsqueda y veracidad">
+              <div className="feed-filter-group">
+                <span className="feed-filter-label">Actualidad</span>
+                <div
+                  className="feed-quickfilter-row"
+                  data-horizontal-scroll="true"
+                  role="group"
+                  aria-label="Ventana de actualidad"
+                >
+                  {(
+                    [
+                      { id: '24h', label: '24 h' },
+                      { id: '7d', label: '7 días' },
+                      { id: '30d', label: '30 días' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      id={`feed-freshness-${opt.id}`}
+                      type="button"
+                      className={`feed-quickfilter-pill ${
+                        freshness === opt.id ? 'is-active' : ''
+                      }`}
+                      onClick={() => onChangeFreshness(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="feed-filter-group">
+                <span className="feed-filter-label">Veracidad</span>
+                <div
+                  className="feed-quickfilter-row"
+                  data-horizontal-scroll="true"
+                  role="group"
+                  aria-label="Filtrar por veracidad o resumen"
+                >
+                  <button
+                    id="feed-quickfilter-all"
+                    type="button"
+                    className={`feed-quickfilter-pill ${
+                      quickFilter === 'all' && !verifiedOnly ? 'is-active' : ''
+                    }`}
+                    onClick={() => {
+                      setQuickFilter('all');
+                      if (verifiedOnly) onToggleVerifiedOnly();
+                    }}
+                  >
+                    Todas
+                  </button>
+                  <button
+                    id="feed-quickfilter-verified"
+                    type="button"
+                    className={`feed-quickfilter-pill ${
+                      verifiedOnly ? 'is-active' : ''
+                    }`}
+                    onClick={() => {
+                      setQuickFilter('all');
+                      onToggleVerifiedOnly();
+                    }}
+                  >
+                    Verificados
+                  </button>
+                  <button
+                    id="feed-quickfilter-saved"
+                    type="button"
+                    className={`feed-quickfilter-pill ${
+                      quickFilter === 'saved' ? 'is-active' : ''
+                    }`}
+                    onClick={() => setQuickFilter(quickFilter === 'saved' ? 'all' : 'saved')}
+                  >
+                    Con resumen IA
+                  </button>
+                </div>
+              </div>
+
+              <div className="feed-filter-group">
+                <span className="feed-filter-label">Orden</span>
+                <div
+                  className="feed-quickfilter-row"
+                  data-horizontal-scroll="true"
+                  role="group"
+                  aria-label="Orden de titulares"
+                >
+                  {(
+                    [
+                      { id: 'best', label: 'Mejores + verdad' },
+                      { id: 'newest', label: 'Más recientes' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      id={`feed-sort-${opt.id}`}
+                      type="button"
+                      className={`feed-quickfilter-pill ${
+                        sortMode === opt.id ? 'is-active' : ''
+                      }`}
+                      onClick={() => onChangeSortMode(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -455,6 +652,7 @@ export function FeedView({
                     style={{ minHeight: 38, fontSize: '0.82rem' }}
                     onClick={() => {
                       setQuickFilter('all');
+                      if (verifiedOnly) onToggleVerifiedOnly();
                       onSelectSection('portada');
                     }}
                   >
@@ -481,6 +679,8 @@ export function FeedView({
               >
                 {topArticles.map((article, idx) => {
                   const savedBriefing = briefingsByArticleId[article.id];
+                  const isVerifiedSource = article.credibilityTier === 'verified';
+                  const hasCorroboration = (article.corroboratedCount ?? 0) >= 2;
                   return (
                     <article key={article.id} className="headline-carousel-item">
                       <button
@@ -503,8 +703,18 @@ export function FeedView({
                         <h3 className="headline-card-title">{article.title}</h3>
 
                         <div className="headline-tags-row">
-                          <span className="headline-tag-pill">
-                            {toHashtag(article.publisher)}
+                          <span
+                            className="headline-tag-pill"
+                            title={
+                              isVerifiedSource
+                                ? `${article.publisher} (medio verificado)`
+                                : article.publisher
+                            }
+                          >
+                            {isVerifiedSource && (
+                              <ShieldCheck size={11} color="#34D399" aria-label="Verificado" />
+                            )}
+                            <span>{toHashtag(article.publisher)}</span>
                           </span>
                           <span className="headline-tag-pill">
                             {getCategoryHashtag(article.category)}
@@ -513,6 +723,13 @@ export function FeedView({
                             <span className="headline-tag-pill is-saved">
                               <CheckCircle2 size={11} />
                               <span>Resumen</span>
+                            </span>
+                          ) : hasCorroboration ? (
+                            <span
+                              className="headline-tag-pill is-corroborated"
+                              title="Hecho reportado por múltiples medios independientes"
+                            >
+                              {article.corroboratedCount}+ medios
                             </span>
                           ) : (
                             <span className="headline-tag-pill">#EnVivo</span>
@@ -680,6 +897,8 @@ export function FeedView({
                 {moreArticles.map((article, idx) => {
                   const cardIndex = idx + 5;
                   const savedBriefing = briefingsByArticleId[article.id];
+                  const isVerifiedSource = article.credibilityTier === 'verified';
+                  const hasCorroboration = (article.corroboratedCount ?? 0) >= 2;
                   return (
                     <article key={article.id}>
                       <button
@@ -691,8 +910,16 @@ export function FeedView({
                         <div className="feed-list-content">
                           <div className="headline-tags-row">
                             <span className="headline-tag-pill is-compact">
-                              {toHashtag(article.publisher)}
+                              {isVerifiedSource && (
+                                <ShieldCheck size={10} color="#34D399" aria-label="Verificado" />
+                              )}
+                              <span>{toHashtag(article.publisher)}</span>
                             </span>
+                            {hasCorroboration && (
+                              <span className="headline-tag-pill is-compact is-corroborated">
+                                {article.corroboratedCount}+ medios
+                              </span>
+                            )}
                             {savedBriefing && (
                               <span className="headline-tag-pill is-compact is-saved">
                                 <CheckCircle2 size={10} />

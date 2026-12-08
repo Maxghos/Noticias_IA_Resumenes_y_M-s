@@ -424,4 +424,74 @@ describe('liveFeedService helpers and fetching', () => {
       true
     );
   });
+
+  it('fetches structured Bing News topic search (unwrapping tracking URLs) and preserves thumbnails across duplicates', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes('api.rss2json.com') && url.includes('Cristiano%20Ronaldo')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            feed: { title: 'Bing Noticias' },
+            items: [
+              {
+                title: 'El enojo de Cristiano Ronaldo tras el gol de Al-Ghamdi',
+                link: 'http://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3A%2F%2Fwww.lanacion.com.ar%2Fdeportes%2Fcr7-gol',
+                pubDate: '2026-12-08 14:40:00',
+                description: 'Al-Nassr ganó y Cristiano Ronaldo reaccionó en la cancha.',
+              },
+              {
+                title: 'Cristiano Ronaldo revela apuestas de casino falsas',
+                link: 'http://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3A%2F%2Fwww.apuestas-fake.com%2Fcr7',
+                pubDate: '2026-12-08 14:50:00',
+              },
+              {
+                title: 'Otro titular de Cristiano Ronaldo con Al-Nassr hoy',
+                link: 'http://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3A%2F%2Fwww.espn.cl%2Ffutbol%2Fcr7-hoy',
+                pubDate: '2026-12-08 14:30:00',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('api.rss2json.com') && url.includes('cr7')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            feed: { title: 'Bing Noticias' },
+            items: [
+              {
+                title: 'El enojo de Cristiano Ronaldo tras el gol de Al-Ghamdi',
+                link: 'https://www.lanacion.com.ar/deportes/cr7-gol',
+                pubDate: '2026-12-08 14:40:00',
+                thumbnail: 'https://www.lanacion.com.ar/foto-cr7.jpg',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchLiveNewsFeed({
+      topicTitle: 'Cristiano Ronaldo',
+      subtitle: 'cr7, futbol, demás',
+      excludeKeywords: ['apuestas'],
+      freshness: '7d',
+      category: 'sports',
+      forceRefresh: true,
+    });
+
+    expect(res.articles.length).toBeGreaterThanOrEqual(2);
+    expect(res.articles.some((a) => a.url.includes('apuestas'))).toBe(false);
+    const nacion = res.articles.find((a) => a.domain === 'lanacion.com.ar');
+    expect(nacion?.publisher).toBe('La Nación');
+    expect(nacion?.credibilityTier).toBe('verified');
+    expect(nacion?.url).toBe('https://www.lanacion.com.ar/deportes/cr7-gol');
+    expect(nacion?.imageUrl).toBe('https://www.lanacion.com.ar/foto-cr7.jpg');
+  });
 });

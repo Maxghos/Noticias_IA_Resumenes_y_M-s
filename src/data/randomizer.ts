@@ -41,6 +41,14 @@ const CATEGORY_QUESTIONS: Record<TopicCategory, string[]> = {
     '¿Qué consecuencias prácticas tiene a corto plazo si no se llega a un acuerdo?',
     '¿Qué antecedente similar ocurrió antes en otro país o contexto y cómo terminó?',
   ],
+  sports: [
+    '¿Qué dato táctico, estadístico o físico explica lo que ocurrió en la cancha?',
+    '¿Cómo afecta este resultado o decisión a la tabla, al torneo o al próximo partido clave?',
+    '¿Qué declaró el protagonista o el cuerpo técnico después del partido que no es puro humo?',
+    '¿Qué factor externo (lesiones, calendario, arbitraje o fichajes) está marcando el momento actual?',
+    '¿Hay respaldo en cifras y hechos reales o se trata de una exageración mediática del momento?',
+    '¿Qué antecedente reciente ayuda a medir si este rendimiento es racha pasajera o tendencia real?',
+  ],
   general: [
     '¿Cuál es el dato clave que la mayoría de los resúmenes rápidos está pasando por alto?',
     '¿Qué cambió exactamente respecto a hace una semana y qué sigue igual?',
@@ -73,6 +81,7 @@ export function getCategoryLabel(category: TopicCategory): string {
     economy: 'Economía y Negocios',
     science: 'Ciencia y Energía',
     society: 'Sociedad y Política',
+    sports: 'Deportes',
     general: 'Tema General',
   };
   return map[category];

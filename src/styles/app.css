@@ -1491,6 +1491,77 @@ a {
   border-color: transparent;
 }
 
+.feed-filter-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.feed-filter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.feed-filter-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #9CA3AF;
+  min-width: 68px;
+  flex-shrink: 0;
+}
+
+.feed-active-meta-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.feed-active-meta-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.feed-active-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.1);
+  color: #E5E7EB;
+  font-size: 0.71rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.feed-active-meta-pill.is-exclude {
+  background: rgba(239, 68, 68, 0.18);
+  color: #FCA5A5;
+}
+
+.feed-active-meta-pill.is-edit {
+  background: rgba(99, 102, 241, 0.25);
+  color: #C7D2FE;
+}
+
+.headline-tag-pill.is-corroborated {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369A1;
+}
+
+[data-theme='dark'] .headline-tag-pill.is-corroborated {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7DD3FC;
+}
+
 /* Signature Black-to-Light Split Backdrop Headlines Carousel */
 .headlines-stage {
   position: relative;
@@ -1967,6 +2038,11 @@ a {
 .article-cover-fallback.cat-science {
   background: radial-gradient(circle at 80% 20%, rgba(167, 139, 250, 0.35), transparent 55%),
     linear-gradient(135deg, #1E293B 0%, #0369A1 100%);
+}
+
+.article-cover-fallback.cat-sports {
+  background: radial-gradient(circle at 80% 20%, rgba(52, 211, 153, 0.32), transparent 55%),
+    linear-gradient(135deg, #064E3B 0%, #047857 100%);
 }
 
 .article-cover-fallback.cat-person,

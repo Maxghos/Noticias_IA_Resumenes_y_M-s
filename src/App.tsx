@@ -45,6 +45,8 @@ import type {
   BriefingAngleId,
   BriefingLength,
   ChatTurn,
+  FeedSortMode,
+  FreshnessWindow,
   NewsArticle,
   Topic,
   TopicCategory,
@@ -117,6 +119,9 @@ export function App() {
   const [activeSectionId, setActiveSectionId] = useState<FeedSectionId>('portada');
   const [activeTopicFilterId, setActiveTopicFilterId] = useState<string | null>(null);
   const [feedSearchQuery, setFeedSearchQuery] = useState<string>('');
+  const [feedFreshness, setFeedFreshness] = useState<FreshnessWindow>('7d');
+  const [feedSortMode, setFeedSortMode] = useState<FeedSortMode>('best');
+  const [feedVerifiedOnly, setFeedVerifiedOnly] = useState<boolean>(false);
   const [isLoadingFeed, setIsLoadingFeed] = useState<boolean>(true);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedFromCache, setFeedFromCache] = useState<boolean>(false);
@@ -234,6 +239,13 @@ export function App() {
     async (opts: {
       sectionId?: FeedSectionId;
       query?: string;
+      topicTitle?: string;
+      keywords?: string[];
+      subtitle?: string;
+      excludeKeywords?: string[];
+      freshness?: FreshnessWindow;
+      verifiedOnly?: boolean;
+      sortMode?: FeedSortMode;
       category?: TopicCategory;
       forceRefresh?: boolean;
     }) => {
@@ -252,6 +264,13 @@ export function App() {
         const result = await fetchLiveNewsFeed({
           sectionId: opts.sectionId ?? 'portada',
           query: opts.query,
+          topicTitle: opts.topicTitle,
+          keywords: opts.keywords,
+          subtitle: opts.subtitle,
+          excludeKeywords: opts.excludeKeywords,
+          freshness: opts.freshness,
+          verifiedOnly: opts.verifiedOnly,
+          sortMode: opts.sortMode,
           category: opts.category,
           forceRefresh: opts.forceRefresh,
           signal: controller.signal,
@@ -268,7 +287,8 @@ export function App() {
         if (
           !initialPrefetchScheduledRef.current &&
           (opts.sectionId ?? 'portada') === 'portada' &&
-          !opts.query
+          !opts.query &&
+          !opts.topicTitle
         ) {
           initialPrefetchScheduledRef.current = true;
           prefetchCleanupRef.current = prefetchFeedSections('portada');
@@ -361,45 +381,127 @@ export function App() {
       void loadLiveFeed({ sectionId: activeSectionId });
       return;
     }
+    const nextFreshness = topic.freshness ?? feedFreshness;
+    const nextVerifiedOnly = topic.verifiedOnly ?? feedVerifiedOnly;
     setActiveTopicFilterId(topic.id);
     setFeedSearchQuery('');
+    setFeedFreshness(nextFreshness);
+    setFeedVerifiedOnly(nextVerifiedOnly);
     void loadLiveFeed({
       sectionId: activeSectionId,
-      query: topic.subtitle ? `${topic.title} ${topic.subtitle}` : topic.title,
+      topicTitle: topic.title,
+      keywords: topic.keywords,
+      subtitle: topic.subtitle,
+      excludeKeywords: topic.excludeKeywords,
+      freshness: nextFreshness,
+      verifiedOnly: nextVerifiedOnly,
+      sortMode: feedSortMode,
       category: topic.category,
     });
   };
 
   const handleSearchSubmit = (q: string) => {
     const trimmed = q.trim();
+    const activeTopic = topics.find((t) => t.id === activeTopicFilterId) ?? null;
+
     if (!trimmed) {
+      if (activeTopic) {
+        void loadLiveFeed({
+          sectionId: activeSectionId,
+          topicTitle: activeTopic.title,
+          keywords: activeTopic.keywords,
+          subtitle: activeTopic.subtitle,
+          excludeKeywords: activeTopic.excludeKeywords,
+          freshness: feedFreshness,
+          verifiedOnly: feedVerifiedOnly,
+          sortMode: feedSortMode,
+          category: activeTopic.category,
+        });
+        return;
+      }
       setActiveTopicFilterId(null);
       void loadLiveFeed({ sectionId: activeSectionId });
       return;
     }
+
+    if (activeTopic && trimmed.startsWith('-')) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        topicTitle: activeTopic.title,
+        keywords: activeTopic.keywords,
+        subtitle: activeTopic.subtitle,
+        excludeKeywords: activeTopic.excludeKeywords,
+        query: trimmed,
+        freshness: feedFreshness,
+        verifiedOnly: feedVerifiedOnly,
+        sortMode: feedSortMode,
+        category: activeTopic.category,
+      });
+      return;
+    }
+
     setActiveTopicFilterId(null);
     void loadLiveFeed({
       sectionId: activeSectionId,
       query: trimmed,
+      freshness: feedFreshness,
+      verifiedOnly: feedVerifiedOnly,
+      sortMode: feedSortMode,
     });
+  };
+
+  const handleChangeFreshness = (nextFreshness: FreshnessWindow) => {
+    setFeedFreshness(nextFreshness);
+    const trimmedSearch = feedSearchQuery.trim();
+    const activeTopic = topics.find((t) => t.id === activeTopicFilterId) ?? null;
+    if (activeTopic) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        topicTitle: activeTopic.title,
+        keywords: activeTopic.keywords,
+        subtitle: activeTopic.subtitle,
+        excludeKeywords: activeTopic.excludeKeywords,
+        query: trimmedSearch || undefined,
+        freshness: nextFreshness,
+        verifiedOnly: feedVerifiedOnly,
+        sortMode: feedSortMode,
+        category: activeTopic.category,
+      });
+    } else if (trimmedSearch) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        query: trimmedSearch,
+        freshness: nextFreshness,
+        verifiedOnly: feedVerifiedOnly,
+        sortMode: feedSortMode,
+      });
+    }
   };
 
   const handleRefreshFeed = () => {
     const trimmedSearch = feedSearchQuery.trim();
     const activeTopic = topics.find((t) => t.id === activeTopicFilterId) ?? null;
-    if (trimmedSearch) {
+    if (activeTopic) {
+      void loadLiveFeed({
+        sectionId: activeSectionId,
+        topicTitle: activeTopic.title,
+        keywords: activeTopic.keywords,
+        subtitle: activeTopic.subtitle,
+        excludeKeywords: activeTopic.excludeKeywords,
+        query: trimmedSearch || undefined,
+        freshness: feedFreshness,
+        verifiedOnly: feedVerifiedOnly,
+        sortMode: feedSortMode,
+        category: activeTopic.category,
+        forceRefresh: true,
+      });
+    } else if (trimmedSearch) {
       void loadLiveFeed({
         sectionId: activeSectionId,
         query: trimmedSearch,
-        forceRefresh: true,
-      });
-    } else if (activeTopic) {
-      void loadLiveFeed({
-        sectionId: activeSectionId,
-        query: activeTopic.subtitle
-          ? `${activeTopic.title} ${activeTopic.subtitle}`
-          : activeTopic.title,
-        category: activeTopic.category,
+        freshness: feedFreshness,
+        verifiedOnly: feedVerifiedOnly,
+        sortMode: feedSortMode,
         forceRefresh: true,
       });
     } else {
@@ -845,6 +947,10 @@ export function App() {
     id?: string;
     title: string;
     subtitle: string;
+    keywords: string[];
+    excludeKeywords: string[];
+    freshness: FreshnessWindow;
+    verifiedOnly: boolean;
     category: TopicCategory;
     tint: TopicTint;
     pinned: boolean;
@@ -855,6 +961,11 @@ export function App() {
           ...existing,
           title: data.title,
           subtitle: data.subtitle || undefined,
+          keywords: data.keywords.length > 0 ? data.keywords : undefined,
+          excludeKeywords:
+            data.excludeKeywords.length > 0 ? data.excludeKeywords : undefined,
+          freshness: data.freshness,
+          verifiedOnly: data.verifiedOnly,
           category: data.category,
           tint: data.tint,
           pinned: data.pinned,
@@ -863,6 +974,11 @@ export function App() {
           id: `topic-${Date.now()}`,
           title: data.title,
           subtitle: data.subtitle || undefined,
+          keywords: data.keywords.length > 0 ? data.keywords : undefined,
+          excludeKeywords:
+            data.excludeKeywords.length > 0 ? data.excludeKeywords : undefined,
+          freshness: data.freshness,
+          verifiedOnly: data.verifiedOnly,
           category: data.category,
           tint: data.tint,
           pinned: data.pinned,
@@ -878,9 +994,17 @@ export function App() {
     );
     setActiveTopicFilterId(topic.id);
     setFeedSearchQuery('');
+    setFeedFreshness(topic.freshness ?? '7d');
+    setFeedVerifiedOnly(topic.verifiedOnly ?? false);
     void loadLiveFeed({
       sectionId: activeSectionId,
-      query: topic.subtitle ? `${topic.title} ${topic.subtitle}` : topic.title,
+      topicTitle: topic.title,
+      keywords: topic.keywords,
+      subtitle: topic.subtitle,
+      excludeKeywords: topic.excludeKeywords,
+      freshness: topic.freshness ?? '7d',
+      verifiedOnly: topic.verifiedOnly ?? false,
+      sortMode: feedSortMode,
       category: topic.category,
     });
   };
@@ -968,6 +1092,9 @@ export function App() {
             activeSectionId={activeSectionId}
             activeTopicId={activeTopicFilterId}
             searchQuery={feedSearchQuery}
+            freshness={feedFreshness}
+            sortMode={feedSortMode}
+            verifiedOnly={feedVerifiedOnly}
             isLoadingFeed={isLoadingFeed}
             feedError={feedError}
             feedFromCache={feedFromCache}
@@ -977,6 +1104,9 @@ export function App() {
             onSelectTopicFilter={handleSelectTopicFilter}
             onSearchChange={setFeedSearchQuery}
             onSearchSubmit={handleSearchSubmit}
+            onChangeFreshness={handleChangeFreshness}
+            onChangeSortMode={setFeedSortMode}
+            onToggleVerifiedOnly={() => setFeedVerifiedOnly((v) => !v)}
             onRefreshFeed={handleRefreshFeed}
             onOpenArticle={handleOpenArticle}
             onAddTopic={() => openTopicModal(null)}
